@@ -57,44 +57,6 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-const CapturedTray: React.FC<{
-  count: number;
-  beadClass: string;
-}> = ({ count, beadClass }) => {
-  return (
-    <div
-      className={`h-[26px] min-w-[92px] max-w-[304px] px-2.5 rounded-full flex items-center justify-center gap-1.5 border transition-colors duration-200 ${
-        count > 0
-          ? 'bg-[#120a07]/72 border-[#6e4c34]/45 shadow-[inset_0_1px_4px_rgba(0,0,0,0.62)]'
-          : 'bg-[#120a07]/38 border-[#6e4c34]/22 shadow-[inset_0_1px_3px_rgba(0,0,0,0.42)]'
-      }`}
-      aria-label={`Captured beads: ${count}`}
-    >
-      {count === 0 ? (
-        <span
-          className="h-[3px] w-10 rounded-full bg-[#6e4c34]/30"
-          aria-hidden="true"
-        />
-      ) : (
-        <>
-          <div className="flex items-center -space-x-[3px] shrink-0">
-            {Array.from({ length: count }).map((_, i) => (
-              <span
-                key={i}
-                className={`w-[11px] h-[11px] sm:w-3 sm:h-3 rounded-full border shrink-0 shadow-[0_1px_2px_rgba(0,0,0,0.72),0_0_0_1px_rgba(248,239,226,0.24)] ${beadClass}`}
-                aria-hidden="true"
-              />
-            ))}
-          </div>
-          <span className="font-f4t text-[11px] font-semibold text-[#e6d3bd] tabular-nums leading-none pl-0.5 shrink-0">
-            ×{count}
-          </span>
-        </>
-      )}
-    </div>
-  );
-};
-
 export const Guti16Board: React.FC<Guti16BoardProps> = ({
   state,
   canInteract,
@@ -568,14 +530,6 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
 
   return (
     <div className="flex flex-col items-center justify-center w-full h-full min-h-0 gap-1.5">
-      {/* Top tray: fixed height so board never jumps on capture */}
-      <div className="compact-hide-landscape shrink-0">
-        <CapturedTray
-          count={isFlipped ? state.captured[0] : state.captured[1]}
-          beadClass={isFlipped ? pieceTheme.trayP1Class : pieceTheme.trayP0Class}
-        />
-      </div>
-
       <div
         ref={boardFrameRef}
         className={`relative h-full max-h-[500px] w-auto max-w-full aspect-[360/520] compact-board-wrap rounded-2xl border-2 shadow-[0_20px_46px_rgba(0,0,0,0.52),inset_0_2px_6px_rgba(255,240,210,0.28)] p-1.5 sm:p-2.5 transition-colors duration-200 ${boardTheme.outerClass}`}
@@ -1210,14 +1164,6 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
             </div>
           )}
         </div>
-      </div>
-
-      {/* Bottom tray: fixed height so board never jumps on capture */}
-      <div className="compact-hide-landscape shrink-0">
-        <CapturedTray
-          count={isFlipped ? state.captured[1] : state.captured[0]}
-          beadClass={isFlipped ? pieceTheme.trayP0Class : pieceTheme.trayP1Class}
-        />
       </div>
 
       {canInteract && state.chainPiece !== null && (

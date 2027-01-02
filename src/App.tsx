@@ -11,7 +11,6 @@ import {
   Clock,
   Handshake,
   Lightbulb,
-  Palette,
   RotateCcw,
   Settings,
   Smile,
@@ -48,7 +47,6 @@ import { MatchEntryCard, type EntryCardMode } from './components/MatchEntryCard'
 import { ResultModal } from './components/ResultModal';
 import { RulesModal } from './components/RulesModal';
 import { StatsModal } from './components/StatsModal';
-import { ThemePickerModal } from './components/ThemePickerModal';
 import {
   applyGuti3Move,
   chooseGuti3BotMove,
@@ -84,11 +82,6 @@ import {
   DEFAULT_GAME_ID,
   IS_SINGLE_GAME,
 } from './config/appVariant';
-import {
-  loadThemePrefs,
-  saveThemePrefs,
-  type ThemePreferences,
-} from './config/themes';
 import { CARVED_TEAK_THEME } from './config/uiTemplates';
 
 const QUICK_REACTIONS = ['👏', '🔥', '😮', '😂', '🤝', '🎯'];
@@ -204,8 +197,6 @@ export default function App() {
   const [undoCount, setUndoCount] = useState<number>(0);
   const [turnSecondsLeft, setTurnSecondsLeft] = useState<number>(TURN_TIMER_SEC);
   const [showResultModal, setShowResultModal] = useState<boolean>(false);
-  const [themeOpen, setThemeOpen] = useState<boolean>(false);
-  const [themePrefs, setThemePrefs] = useState<ThemePreferences>(() => loadThemePrefs());
   const [statsOpen, setStatsOpen] = useState<boolean>(false);
   const [settingsMenuOpen, setSettingsMenuOpen] = useState<boolean>(false);
   const settingsMenuRef = useRef<HTMLDivElement | null>(null);
@@ -240,14 +231,6 @@ export default function App() {
   const [previewResult, setPreviewResult] = useState<PlayerSlot | 'draw' | null>(null);
 
   const activeTemplate = CARVED_TEAK_THEME;
-
-  const handleThemeChange = useCallback((patch: Partial<ThemePreferences>) => {
-    setThemePrefs((prev) => {
-      const next = { ...prev, ...patch };
-      saveThemePrefs(next);
-      return next;
-    });
-  }, []);
 
   // Kick cooldown tracking for Guest UX
   const [kickedUntilLocal, setKickedUntilLocal] = useState<number>(() =>
@@ -2398,19 +2381,6 @@ export default function App() {
                 role="menuitem"
                 onClick={() => {
                   setSettingsMenuOpen(false);
-                  setThemeOpen(true);
-                }}
-                className="w-full h-9 px-2.5 rounded-lg flex items-center gap-2.5 text-left text-xs font-semibold text-[#f8efe2] hover:bg-[#322018] transition cursor-pointer"
-              >
-                <Palette className="w-3.5 h-3.5 text-[#d99b38] shrink-0" />
-                <span>Board &amp; Guti Style</span>
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setSettingsMenuOpen(false);
                   setRulesOpenFor(effectiveScreen === 'TITLE' ? selectedTitleGame : activeGameId);
                 }}
                 className="w-full h-9 px-2.5 rounded-lg flex items-center gap-2.5 text-left text-xs font-semibold text-[#f8efe2] hover:bg-[#322018] transition cursor-pointer"
@@ -2655,8 +2625,8 @@ export default function App() {
                 state={guti3State}
                 canInteract={canInteractBoard}
                 mySlot={mySlot}
-                boardThemeId={themePrefs.gutiBoard}
-                pieceThemeId={themePrefs.gutiPieces}
+                boardThemeId="classic"
+                pieceThemeId="classic"
                 onMove={handleGuti3Move}
               />
             )}
@@ -2665,8 +2635,8 @@ export default function App() {
                 state={guti16State}
                 canInteract={canInteractBoard}
                 mySlot={mySlot}
-                boardThemeId={themePrefs.gutiBoard}
-                pieceThemeId={themePrefs.gutiPieces}
+                boardThemeId="classic"
+                pieceThemeId="classic"
                 hintMove={hintMove}
                 comboEvent={comboEvent}
                 reactions={reactions}
@@ -2680,8 +2650,8 @@ export default function App() {
                 canInteract={canInteractBoard}
                 mySlot={mySlot}
                 flipForP2={lobby.settings.carromFlipView && playMode === 'friends'}
-                boardThemeId={themePrefs.carromBoard}
-                coinThemeId={themePrefs.carromCoins}
+                boardThemeId="classic"
+                coinThemeId="classic"
                 pendingShot={carromPendingShot}
                 strikerPreviewXNorm={carromStrikerPreview}
                 onStrikerMove={handleCarromStrikerMove}
@@ -2829,16 +2799,6 @@ export default function App() {
       {/* Rules Modal */}
       {rulesOpenFor !== null && (
         <RulesModal gameId={rulesOpenFor} onClose={() => setRulesOpenFor(null)} />
-      )}
-
-      {/* Board & Guti Style Picker */}
-      {themeOpen && (
-        <ThemePickerModal
-          initialTab={effectiveScreen === 'TITLE' ? selectedTitleGame : activeGameId}
-          prefs={themePrefs}
-          onChange={handleThemeChange}
-          onClose={() => setThemeOpen(false)}
-        />
       )}
 
       {/* Temporary AI Studio Feature Test Lab — strictly hidden in Free4Talk & production builds */}
