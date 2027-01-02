@@ -59,7 +59,95 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-export const Guti16Board: React.FC<Guti16BoardProps> = ({
+interface BoardBackdropProps {
+  displayNodes: ReadonlyArray<{ idx: number; x: number; y: number }>;
+  fieldTint: string;
+  edgeHighlight: string;
+  edgeStroke: string;
+}
+
+const BoardBackdrop = React.memo<BoardBackdropProps>(
+  ({ displayNodes, fieldTint, edgeHighlight, edgeStroke }) => (
+    <>
+      {/* Surface grain & vignette */}
+      <rect
+        x={0}
+        y={0}
+        width={360}
+        height={520}
+        fill="url(#guti16WoodGrain)"
+        className="pointer-events-none"
+      />
+      <rect
+        x={0}
+        y={0}
+        width={360}
+        height={520}
+        fill="url(#guti16Vignette)"
+        className="pointer-events-none"
+      />
+
+      {/* Subtle center 5x5 battlefield inlay */}
+      <rect
+        x={48}
+        y={148}
+        width={264}
+        height={224}
+        rx={8}
+        fill={fieldTint}
+        stroke={edgeHighlight}
+        strokeWidth={1}
+        strokeOpacity={0.28}
+        className="pointer-events-none"
+      />
+
+      {/* Subtle corner inlay ticks on outer board */}
+      <g
+        stroke={edgeStroke}
+        strokeWidth={1.2}
+        opacity={0.22}
+        fill="none"
+        className="pointer-events-none"
+      >
+        <path d="M16 28 V16 H28" />
+        <path d="M332 16 H344 V28" />
+        <path d="M16 492 V504 H28" />
+        <path d="M332 504 H344 V492" />
+      </g>
+
+      {/* Drawn Sholo Guti lines */}
+      {GUTI16_EDGES.map(([a, b]) => {
+        const p1 = displayNodes[a];
+        const p2 = displayNodes[b];
+        return (
+          <g key={`${a}-${b}`} className="pointer-events-none">
+            <line
+              x1={p1.x}
+              y1={p1.y}
+              x2={p2.x}
+              y2={p2.y}
+              stroke={edgeHighlight}
+              strokeWidth={4.6}
+              strokeLinecap="round"
+              opacity={0.28}
+            />
+            <line
+              x1={p1.x}
+              y1={p1.y}
+              x2={p2.x}
+              y2={p2.y}
+              stroke={edgeStroke}
+              strokeWidth={2.7}
+              strokeLinecap="round"
+            />
+          </g>
+        );
+      })}
+    </>
+  )
+);
+
+const Guti16BoardInner: React.FC<Guti16BoardProps> = ({
   state,
   canInteract,
   mySlot,
@@ -97,6 +185,7 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
   const glideShadowRef = useRef<SVGCircleElement | null>(null);
   const cachedRectRef = useRef<DOMRect | null>(null);
   const dragRafRef = useRef<number | null>(null);
+  const snapBackTimerRef = useRef<number | null>(null);
 
   const dragRef = useRef<{
     from: number;
@@ -108,6 +197,7 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
     moved: boolean;
     steps: number[];
     jumps: { from: number; mid: number; to: number }[];
+    allTargets: number[];
     snapTarget: number | null;
   } | null>(null);
 
@@ -269,6 +359,7 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
   useEffect(() => {
     return () => {
       if (dragRafRef.current !== null) cancelAnimationFrame(dragRafRef.current);
+      if (snapBackTimerRef.current !== null) window.clearTimeout(snapBackTimerRef.current);
     };
   }, []);
 
@@ -299,6 +390,17 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
         : { steps: [], jumps: [] },
     [state, activeFrom]
   );
+
+  const { stepTargetSet, jumpTargetSet, capturedMidSet } = useMemo(() => {
+    const stepSet = new Set<number>(activeTargets.steps);
+    const jumpSet = new Set<number>();
+    const midSet = new Set<number>();
+    for (let i = 0; i < activeTargets.jumps.length; i++) {
+      jumpSet.add(activeTargets.jumps[i].to);
+      midSet.add(activeTargets.jumps[i].mid);
+    }
+    return { stepTargetSet: stepSet, jumpTargetSet: jumpSet, capturedMidSet: midSet };
+  }, [activeTargets]);
 
 
   const clientToSvg = (clientX: number, clientY: number) => {
@@ -366,6 +468,11 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
       // Ignore capture issues
     }
 
+    if (snapBackTimerRef.current !== null) {
+      window.clearTimeout(snapBackTimerRef.current);
+      snapBackTimerRef.current = null;
+    }
+
     dragRef.current = {
       from: idx,
       pointerId: e.pointerId,
@@ -376,6 +483,7 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
       moved: false,
       steps: targets.steps,
       jumps: targets.jumps,
+      allTargets: [...targets.jumps.map((j) => j.to), ...targets.steps],
       snapTarget: null,
     };
   };
@@ -387,24 +495,31 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
     d.x = pt.x;
     d.y = pt.y;
 
-    if (!d.moved && Math.hypot(pt.x - d.startX, pt.y - d.startY) > 9) {
-      d.moved = true;
-      sound.playSelect();
-      haptic(8);
-      setSelected(d.from);
-      setDraggingFrom(d.from);
-      setDragInitPos({ x: pt.x, y: pt.y });
+    if (!d.moved) {
+      const dx0 = pt.x - d.startX;
+      const dy0 = pt.y - d.startY;
+      if (dx0 * dx0 + dy0 * dy0 > 81) {
+        d.moved = true;
+        sound.playSelect();
+        haptic(8);
+        setSelected(d.from);
+        setDraggingFrom(d.from);
+        setDragInitPos({ x: pt.x, y: pt.y });
+      }
     }
 
     if (!d.moved) return;
 
-    const allTargets = [...d.jumps.map((j) => j.to), ...d.steps];
+    const allTargets = d.allTargets;
     let best: number | null = null;
-    let bestDist = 46;
-    for (const t of allTargets) {
-      const dist = Math.hypot(displayNodes[t].x - pt.x, displayNodes[t].y - pt.y);
-      if (dist < bestDist) {
-        bestDist = dist;
+    let bestDistSq = 2116; // 46^2
+    for (let i = 0; i < allTargets.length; i++) {
+      const t = allTargets[i];
+      const dx = displayNodes[t].x - pt.x;
+      const dy = displayNodes[t].y - pt.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq;
         best = t;
       }
     }
@@ -481,7 +596,11 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
           startY: y,
           duration: 165,
         });
-        window.setTimeout(() => {
+        if (snapBackTimerRef.current !== null) {
+          window.clearTimeout(snapBackTimerRef.current);
+        }
+        snapBackTimerRef.current = window.setTimeout(() => {
+          snapBackTimerRef.current = null;
           setGlide((cur) => (cur && cur.from === from && cur.to === from ? null : cur));
         }, 175);
       }
@@ -579,80 +698,12 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
               </radialGradient>
             </defs>
 
-            {/* Surface grain & vignette */}
-            <rect
-              x={0}
-              y={0}
-              width={360}
-              height={520}
-              fill="url(#guti16WoodGrain)"
-              className="pointer-events-none"
+            <BoardBackdrop
+              displayNodes={displayNodes}
+              fieldTint={boardTheme.fieldTint}
+              edgeHighlight={boardTheme.edgeHighlight}
+              edgeStroke={boardTheme.edgeStroke}
             />
-            <rect
-              x={0}
-              y={0}
-              width={360}
-              height={520}
-              fill="url(#guti16Vignette)"
-              className="pointer-events-none"
-            />
-
-            {/* Subtle center 5x5 battlefield inlay */}
-            <rect
-              x={48}
-              y={148}
-              width={264}
-              height={224}
-              rx={8}
-              fill={boardTheme.fieldTint}
-              stroke={boardTheme.edgeHighlight}
-              strokeWidth={1}
-              strokeOpacity={0.28}
-              className="pointer-events-none"
-            />
-
-            {/* Subtle corner inlay ticks on outer board */}
-            <g
-              stroke={boardTheme.edgeStroke}
-              strokeWidth={1.2}
-              opacity={0.22}
-              fill="none"
-              className="pointer-events-none"
-            >
-              <path d="M16 28 V16 H28" />
-              <path d="M332 16 H344 V28" />
-              <path d="M16 492 V504 H28" />
-              <path d="M332 504 H344 V492" />
-            </g>
-
-            {/* Drawn Sholo Guti lines */}
-            {GUTI16_EDGES.map(([a, b]) => {
-              const p1 = displayNodes[a];
-              const p2 = displayNodes[b];
-              return (
-                <g key={`${a}-${b}`} className="pointer-events-none">
-                  <line
-                    x1={p1.x}
-                    y1={p1.y}
-                    x2={p2.x}
-                    y2={p2.y}
-                    stroke={boardTheme.edgeHighlight}
-                    strokeWidth={4.6}
-                    strokeLinecap="round"
-                    opacity={0.28}
-                  />
-                  <line
-                    x1={p1.x}
-                    y1={p1.y}
-                    x2={p2.x}
-                    y2={p2.y}
-                    stroke={boardTheme.edgeStroke}
-                    strokeWidth={2.7}
-                    strokeLinecap="round"
-                  />
-                </g>
-              );
-            })}
 
             {/* Last-move trail line so opponent moves read immediately */}
             {lastFromPt && lastToPt && draggingFrom === null && (
@@ -816,8 +867,8 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
             {/* Empty points & target highlights */}
             {displayNodes.map((node) => {
               const piece = state.board[node.idx];
-              const isStepTarget = activeTargets.steps.includes(node.idx);
-              const isJumpTarget = activeTargets.jumps.some((j) => j.to === node.idx);
+              const isStepTarget = stepTargetSet.has(node.idx);
+              const isJumpTarget = jumpTargetSet.has(node.idx);
               const isSnapping = snapTarget === node.idx;
               const isOriginGhost = draggingFrom === node.idx;
 
@@ -920,7 +971,7 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
               if (glide?.to === node.idx) return null;
 
               const isSelected = selected === node.idx;
-              const isCapturedMid = activeTargets.jumps.some((j) => j.mid === node.idx);
+              const isCapturedMid = capturedMidSet.has(node.idx);
               const isLastTo = state.lastMove?.to === node.idx;
               const ownCanJump = jumpCapableSet.has(node.idx);
               const draggable =
@@ -1157,3 +1208,5 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
     </div>
   );
 };
+
+export const Guti16Board = React.memo(Guti16BoardInner);

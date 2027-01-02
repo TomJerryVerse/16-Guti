@@ -62,7 +62,7 @@ export const MatchEntryCard: React.FC<MatchEntryCardProps> = ({
 
   const subtitleText =
     mode === 'host-friends'
-      ? '2-player match · Auto-seat on join'
+      ? '2-player match · Host starts match'
       : mode === 'host-solo'
       ? 'Practice solo against AI'
       : mode === 'standalone'

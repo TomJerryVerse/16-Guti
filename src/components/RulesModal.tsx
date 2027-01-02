@@ -11,14 +11,14 @@ export const RulesModal: React.FC<RulesModalProps> = ({ gameId, onClose }) => {
   const meta = GAME_META[gameId];
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 px-4 py-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 px-4 py-4 modal-backdrop-in"
       role="dialog"
       aria-modal="true"
       aria-label={`${meta.title} rules`}
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[440px] max-h-[88dvh] overflow-y-auto nice-scroll rounded-2xl bg-[#261812] border border-[#6e4c34] p-5 shadow-[0_24px_60px_rgba(0,0,0,0.6)] fade-in-slide"
+        className="w-full max-w-[440px] max-h-[88dvh] overflow-y-auto nice-scroll rounded-2xl bg-[#261812] border border-[#6e4c34] p-5 shadow-[0_24px_60px_rgba(0,0,0,0.6)] modal-card-in"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#4f3529]">

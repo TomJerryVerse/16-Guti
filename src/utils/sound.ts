@@ -370,13 +370,6 @@ class SoundEngine {
       osc.stop(t + 0.26);
     });
   }
-
-  /** Subtle wood tick for low turn countdown (<= 5s) */
-  public playTickWarning() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    this.playWoodTransient(ctx, ctx.currentTime, 1650, 7.5, 0.02, 0.075);
-  }
 }
 
 export const sound = new SoundEngine();

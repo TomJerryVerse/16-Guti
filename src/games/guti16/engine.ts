@@ -202,11 +202,50 @@ export function getValidTargetsForGuti16Piece(
   };
 }
 
+function countCapturesForPiece(
+  board: Guti16Cell[],
+  from: number,
+  player: PlayerSlot
+): number {
+  const opp: PlayerSlot = player === 0 ? 1 : 0;
+  const jumps = GUTI16_JUMPS[from];
+  let count = 0;
+  for (let i = 0; i < jumps.length; i++) {
+    const j = jumps[i];
+    if (board[j.mid] === opp && board[j.to] === null) count++;
+  }
+  return count;
+}
+
+function hasAnyStepForPiece(board: Guti16Cell[], from: number): boolean {
+  const adj = GUTI16_ADJ[from];
+  for (let i = 0; i < adj.length; i++) {
+    if (board[adj[i]] === null) return true;
+  }
+  return false;
+}
+
+function isCaptureMove(
+  board: Guti16Cell[],
+  from: number,
+  to: number,
+  player: PlayerSlot
+): boolean {
+  const opp: PlayerSlot = player === 0 ? 1 : 0;
+  const jumps = GUTI16_JUMPS[from];
+  for (let i = 0; i < jumps.length; i++) {
+    const j = jumps[i];
+    if (j.to === to && board[j.mid] === opp && board[j.to] === null) return true;
+  }
+  return false;
+}
+
 export function playerHasAnyLegalMove(state: Guti16State, player: PlayerSlot): boolean {
+  const board = state.board;
   for (let i = 0; i < 37; i++) {
-    if (state.board[i] !== player) continue;
-    if (getGuti16CapturesForPiece(state.board, i, player).length > 0) return true;
-    if (getGuti16StepsForPiece(state.board, i).length > 0) return true;
+    if (board[i] !== player) continue;
+    if (countCapturesForPiece(board, i, player) > 0) return true;
+    if (hasAnyStepForPiece(board, i)) return true;
   }
   return false;
 }
@@ -221,28 +260,36 @@ export function applyGuti16Move(
   if (state.board[from] !== state.turn || state.board[to] !== null) return null;
   if (state.chainPiece !== null && from !== state.chainPiece) return null;
 
-  const { steps, jumps } = getValidTargetsForGuti16Piece(state, from);
-  const matchingJump = jumps.find((j) => j.to === to);
-  const isStep = steps.includes(to);
-  if (!matchingJump && !isStep) return null;
+  const opp: PlayerSlot = state.turn === 0 ? 1 : 0;
+  let capturedMid: number | null = null;
+  const jumps = GUTI16_JUMPS[from];
+  for (let i = 0; i < jumps.length; i++) {
+    const j = jumps[i];
+    if (j.to === to && state.board[j.mid] === opp) {
+      capturedMid = j.mid;
+      break;
+    }
+  }
 
-  const board = [...state.board];
+  if (capturedMid === null) {
+    if (state.chainPiece !== null) return null;
+    if (!GUTI16_ADJ[from].includes(to)) return null;
+  }
+
+  const board = state.board.slice();
   const counts: [number, number] = [state.counts[0], state.counts[1]];
   const captured: [number, number] = [state.captured[0], state.captured[1]];
-  const opp: PlayerSlot = state.turn === 0 ? 1 : 0;
 
   board[from] = null;
   board[to] = state.turn;
 
-  let capturedIdx: number | null = null;
   let nextChainPiece: number | null = null;
   let quietMoves = state.quietMoves + 1;
 
-  if (matchingJump) {
-    board[matchingJump.mid] = null;
+  if (capturedMid !== null) {
+    board[capturedMid] = null;
     counts[opp] -= 1;
     captured[state.turn] += 1;
-    capturedIdx = matchingJump.mid;
     quietMoves = 0;
   }
 
@@ -258,28 +305,25 @@ export function applyGuti16Move(
       quietMoves,
       winner: state.turn,
       winReason: 'captured_all',
-      lastMove: { from, to, captured: capturedIdx, player: state.turn },
+      lastMove: { from, to, captured: capturedMid, player: state.turn },
     };
   }
 
   // Check multi-jump continuation
-  if (matchingJump) {
-    const furtherJumps = getGuti16CapturesForPiece(board, to, state.turn);
-    if (furtherJumps.length > 0) {
-      nextChainPiece = to;
-      return {
-        ...state,
-        board,
-        counts,
-        captured,
-        chainPiece: nextChainPiece,
-        moveCount: state.moveCount + 1,
-        quietMoves,
-        winner: null,
-        winReason: null,
-        lastMove: { from, to, captured: capturedIdx, player: state.turn },
-      };
-    }
+  if (capturedMid !== null && countCapturesForPiece(board, to, state.turn) > 0) {
+    nextChainPiece = to;
+    return {
+      ...state,
+      board,
+      counts,
+      captured,
+      chainPiece: nextChainPiece,
+      moveCount: state.moveCount + 1,
+      quietMoves,
+      winner: null,
+      winReason: null,
+      lastMove: { from, to, captured: capturedMid, player: state.turn },
+    };
   }
 
   // Pass turn
@@ -295,7 +339,7 @@ export function applyGuti16Move(
     quietMoves,
     winner: null,
     winReason: null,
-    lastMove: { from, to, captured: capturedIdx, player: state.turn },
+    lastMove: { from, to, captured: capturedMid, player: state.turn },
   };
 
   if (!playerHasAnyLegalMove(tempNext, nextTurn)) {
@@ -343,27 +387,45 @@ export interface Guti16Move {
 }
 
 function getAllLegalMoves(state: Guti16State, player: PlayerSlot): Guti16Move[] {
-  const jumps: Guti16Move[] = [];
-  const steps: Guti16Move[] = [];
+  const board = state.board;
+  const opp: PlayerSlot = player === 0 ? 1 : 0;
+  const moves: Guti16Move[] = [];
 
   if (state.chainPiece !== null && player === state.turn) {
-    for (const j of getGuti16CapturesForPiece(state.board, state.chainPiece, player)) {
-      jumps.push({ from: j.from, to: j.to });
+    const jumps = GUTI16_JUMPS[state.chainPiece];
+    for (let i = 0; i < jumps.length; i++) {
+      const j = jumps[i];
+      if (board[j.mid] === opp && board[j.to] === null) {
+        moves.push({ from: j.from, to: j.to });
+      }
     }
-    return jumps;
+    return moves;
+  }
+
+  // Push captures first without intermediate arrays
+  for (let i = 0; i < 37; i++) {
+    if (board[i] !== player) continue;
+    const jumps = GUTI16_JUMPS[i];
+    for (let k = 0; k < jumps.length; k++) {
+      const j = jumps[k];
+      if (board[j.mid] === opp && board[j.to] === null) {
+        moves.push({ from: j.from, to: j.to });
+      }
+    }
   }
 
   for (let i = 0; i < 37; i++) {
-    if (state.board[i] !== player) continue;
-    for (const j of getGuti16CapturesForPiece(state.board, i, player)) {
-      jumps.push({ from: j.from, to: j.to });
-    }
-    for (const to of getGuti16StepsForPiece(state.board, i)) {
-      steps.push({ from: i, to });
+    if (board[i] !== player) continue;
+    const adj = GUTI16_ADJ[i];
+    for (let k = 0; k < adj.length; k++) {
+      const to = adj[k];
+      if (board[to] === null) {
+        moves.push({ from: i, to });
+      }
     }
   }
 
-  return [...jumps, ...steps];
+  return moves;
 }
 
 function scoreGuti16State(state: Guti16State, botSlot: PlayerSlot): number {
@@ -373,26 +435,23 @@ function scoreGuti16State(state: Guti16State, botSlot: PlayerSlot): number {
   if (state.winner === 'draw') return 0;
 
   let score = (state.counts[botSlot] - state.counts[opp]) * 120;
+  let oppCaps = 0;
+  let botCaps = 0;
+  const board = state.board;
 
-  // Mild center control and forward pressure
+  // Single zero-allocation pass for center control + capture threats
   for (let i = 0; i < 37; i++) {
-    const c = state.board[i];
+    const c = board[i];
     if (c === null) continue;
     const node = GUTI16_NODES[i];
     const centerDist = Math.abs(node.r - 4) + Math.abs(node.c - 2);
     const val = (6 - centerDist) * 4;
-    if (c === botSlot) score += val;
-    else score -= val;
-  }
-
-  // Penalize leaving pieces immediately capturable by opponent
-  let oppCaps = 0;
-  let botCaps = 0;
-  for (let i = 0; i < 37; i++) {
-    if (state.board[i] === opp) {
-      oppCaps += getGuti16CapturesForPiece(state.board, i, opp).length;
-    } else if (state.board[i] === botSlot) {
-      botCaps += getGuti16CapturesForPiece(state.board, i, botSlot).length;
+    if (c === botSlot) {
+      score += val;
+      botCaps += countCapturesForPiece(board, i, botSlot);
+    } else {
+      score -= val;
+      oppCaps += countCapturesForPiece(board, i, opp);
     }
   }
 
@@ -413,7 +472,7 @@ export function chooseGuti16BotMove(
 
   if (difficulty === 'easy') {
     const captureMoves = moves.filter((m) =>
-      getGuti16CapturesForPiece(state.board, m.from, botSlot).some((j) => j.to === m.to)
+      isCaptureMove(state.board, m.from, m.to, botSlot)
     );
     if (captureMoves.length > 0 && Math.random() < 0.7) {
       return captureMoves[Math.floor(Math.random() * captureMoves.length)];
@@ -421,11 +480,19 @@ export function chooseGuti16BotMove(
     return moves[Math.floor(Math.random() * moves.length)];
   }
 
-  const shuffled = [...moves].sort(() => Math.random() - 0.5);
-  let bestMove = shuffled[0];
+  // Fisher-Yates shuffle (faster & unbiased compared to sort(() => Math.random() - 0.5))
+  for (let i = moves.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = moves[i];
+    moves[i] = moves[j];
+    moves[j] = tmp;
+  }
+
+  let bestMove = moves[0];
   let bestScore = -Infinity;
 
-  for (const m of shuffled) {
+  for (let i = 0; i < moves.length; i++) {
+    const m = moves[i];
     const next = applyGuti16Move(state, m.from, m.to);
     if (!next) continue;
 
@@ -433,18 +500,22 @@ export function chooseGuti16BotMove(
 
     // Extra bonus for chaining more captures
     if (next.chainPiece !== null && next.turn === botSlot) {
-      const more = getGuti16CapturesForPiece(next.board, next.chainPiece, botSlot);
-      evalScore += 80 + more.length * 45;
+      evalScore += 80 + countCapturesForPiece(next.board, next.chainPiece, botSlot) * 45;
     } else if (difficulty === 'hard' && next.winner === null) {
-      // 1-ply opponent response worst-case (keeps bot fast & sharp!)
+      // 1-ply opponent response worst-case (fast zero-alloc inner checks!)
       const oppMoves = getAllLegalMoves(next, next.turn);
-      const oppCaps = oppMoves.filter((om) =>
-        getGuti16CapturesForPiece(next.board, om.from, next.turn).some((j) => j.to === om.to)
-      );
+      const oppCaps: Guti16Move[] = [];
+      for (let k = 0; k < oppMoves.length; k++) {
+        const om = oppMoves[k];
+        if (isCaptureMove(next.board, om.from, om.to, next.turn)) {
+          oppCaps.push(om);
+        }
+      }
       const toCheck = oppCaps.length > 0 ? oppCaps : oppMoves.slice(0, 12);
       if (toCheck.length > 0) {
         let worst = Infinity;
-        for (const om of toCheck) {
+        for (let k = 0; k < toCheck.length; k++) {
+          const om = toCheck[k];
           const afterOpp = applyGuti16Move(next, om.from, om.to);
           if (!afterOpp) continue;
           const s = scoreGuti16State(afterOpp, botSlot);

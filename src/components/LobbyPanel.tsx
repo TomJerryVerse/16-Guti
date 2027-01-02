@@ -80,7 +80,7 @@ export const LobbyPanel: React.FC<LobbyPanelProps> = ({
   const statusLine = bothSeatsReady
     ? isOwner
       ? 'Ready to start'
-      : 'Starting soon'
+      : 'Waiting for host to start'
     : 'Waiting for opponent';
 
   const renderMatchupSeat = (seat: LobbyState['seats'][number]) => {
