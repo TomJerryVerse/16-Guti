@@ -630,10 +630,26 @@ const Guti16BoardInner: React.FC<Guti16BoardProps> = ({
   return (
     <div className="flex flex-col items-center justify-center w-full h-full min-h-0 gap-1.5">
       <div
-        className={`relative h-full max-h-[500px] w-auto max-w-full aspect-[360/520] compact-board-wrap rounded-2xl border-2 shadow-[0_20px_46px_rgba(0,0,0,0.52),inset_0_2px_6px_rgba(255,240,210,0.28)] p-1.5 sm:p-2.5 transition-colors duration-200 ${boardTheme.outerClass}`}
+        className={`relative h-full max-h-[500px] w-auto max-w-full flex items-center justify-center compact-board-wrap rounded-2xl border-2 shadow-[0_20px_46px_rgba(0,0,0,0.52),inset_0_2px_6px_rgba(255,240,210,0.28)] p-3.5 sm:p-4 transition-colors duration-200 ${boardTheme.outerClass}`}
       >
+        {/* Recessed wood-carved vertical watermark directly on the left outer wooden border */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none select-none absolute left-0 top-1/2 -translate-y-1/2 w-3.5 sm:w-4 flex items-center justify-center whitespace-nowrap font-bold uppercase tracking-[0.24em] text-[7.5px] sm:text-[8.5px] leading-none [writing-mode:vertical-rl] rotate-180"
+          style={{
+            fontFamily: "'Montserrat', sans-serif",
+            color: isDarkBoard ? 'rgba(18, 9, 3, 0.68)' : 'rgba(56, 27, 8, 0.58)',
+            // Element is rotated 180deg, so negative offsets map to screen right/bottom
+            // giving a sunlit lower lip of a recessed groove under top-left lighting.
+            textShadow: isDarkBoard
+              ? '-0.7px -0.7px 0.3px rgba(255, 224, 165, 0.16)'
+              : '-0.8px -0.6px 0.2px rgba(255, 240, 200, 0.42)',
+          }}
+        >
+          Built by Tom &amp; Jerry
+        </span>
         <div
-          className={`w-full h-full rounded-xl border overflow-hidden relative shadow-[inset_0_2px_10px_rgba(0,0,0,0.24)] transition-colors duration-200 ${boardTheme.innerClass}`}
+          className={`h-full max-w-full aspect-[360/520] rounded-xl border overflow-hidden relative shadow-[inset_0_2px_10px_rgba(0,0,0,0.24)] transition-colors duration-200 ${boardTheme.innerClass}`}
         >
           <svg
             ref={svgRef}
