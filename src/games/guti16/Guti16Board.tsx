@@ -9,7 +9,6 @@ import {
   GUTI16_EDGES,
   GUTI16_NODES,
   getValidTargetsForGuti16Piece,
-  playerHasAnyCapture,
 } from './engine';
 import { sound } from '../../utils/sound';
 import { haptic } from '../../utils/haptics';
@@ -359,8 +358,6 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
     [state, activeFrom]
   );
 
-  const captureAvailable =
-    isMyInteractiveTurn && playerHasAnyCapture(state, state.turn);
 
   const clientToSvg = (clientX: number, clientY: number) => {
     const rect = cachedRectRef.current ?? svgRef.current?.getBoundingClientRect();
@@ -550,24 +547,6 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
     }
   };
 
-  const hintText =
-    state.winner !== null
-      ? 'Match complete'
-      : !canInteract
-      ? 'Waiting for opponent'
-      : state.chainPiece !== null
-      ? 'Chain jump ready! Drag/tap target or End Chain'
-      : selected !== null
-      ? activeTargets.jumps.length > 0
-        ? 'Drag or tap gold dot to capture'
-        : activeTargets.steps.length > 0
-        ? 'Drag or tap green dot to slide'
-        : state.forcedCapture && captureAvailable
-        ? 'Pick a gold-ringed bead to capture'
-        : 'Pick another bead'
-      : state.forcedCapture && captureAvailable
-      ? 'Capture available — drag or tap gold-ringed bead'
-      : 'Drag or tap a bead (1-tap auto-slides)';
 
   const lastFromPt = state.lastMove ? displayNodes[state.lastMove.from] : null;
   const lastToPt = state.lastMove ? displayNodes[state.lastMove.to] : null;
@@ -1241,8 +1220,8 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
         />
       </div>
 
-      <div className="flex flex-wrap items-center justify-center gap-2 px-2">
-        {canInteract && state.chainPiece !== null && (
+      {canInteract && state.chainPiece !== null && (
+        <div className="flex items-center justify-center px-2">
           <button
             type="button"
             onClick={onEndChain}
@@ -1250,11 +1229,8 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
           >
             End Chain Turn
           </button>
-        )}
-        <p className="font-f4t text-xs text-[#ccb59c] text-center compact-hide-landscape">
-          {hintText}
-        </p>
-      </div>
+        </div>
+      )}
     </div>
   );
 };

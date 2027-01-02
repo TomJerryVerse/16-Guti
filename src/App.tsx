@@ -13,6 +13,7 @@ import {
   Lightbulb,
   Palette,
   RotateCcw,
+  Settings,
   Smile,
   Undo2,
   Volume2,
@@ -206,6 +207,26 @@ export default function App() {
   const [themeOpen, setThemeOpen] = useState<boolean>(false);
   const [themePrefs, setThemePrefs] = useState<ThemePreferences>(() => loadThemePrefs());
   const [statsOpen, setStatsOpen] = useState<boolean>(false);
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState<boolean>(false);
+  const settingsMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!settingsMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (settingsMenuRef.current && !settingsMenuRef.current.contains(e.target as Node)) {
+        setSettingsMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSettingsMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [settingsMenuOpen]);
   const [stats, setStats] = useState<GameStats>(() => loadStats());
   const [reactions, setReactions] = useState<ReactionBubble[]>([]);
   const [reactionTrayOpen, setReactionTrayOpen] = useState<boolean>(false);
@@ -2327,82 +2348,105 @@ export default function App() {
           </div>
         )}
 
-        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+        <div ref={settingsMenuRef} className="relative flex items-center shrink-0">
           <button
             type="button"
-            onClick={() => setStatsOpen(true)}
-            className={`h-7 rounded-md text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 cursor-pointer transition hover:opacity-90 ${
-              effectiveScreen === 'PLAYING' ? 'w-6 sm:w-7 px-0' : 'px-2'
-            }`}
+            onClick={() => setSettingsMenuOpen((v) => !v)}
+            className="w-8 h-8 sm:w-7 sm:h-7 rounded-md flex items-center justify-center cursor-pointer transition hover:opacity-90"
             style={{
-              backgroundColor: activeTemplate.surfaceSubtle,
-              border: `1px solid ${activeTemplate.headerBorder}`,
-              color: activeTemplate.textMain,
+              backgroundColor: settingsMenuOpen
+                ? '#3b2518'
+                : activeTemplate.surfaceSubtle,
+              border: `1px solid ${
+                settingsMenuOpen ? '#d99b38' : activeTemplate.headerBorder
+              }`,
+              color: settingsMenuOpen ? '#fde68a' : activeTemplate.textMain,
             }}
-            aria-label="Open match stats and history"
-            title="Stats & History"
+            aria-label="Open settings menu"
+            aria-expanded={settingsMenuOpen}
+            aria-haspopup="menu"
+            title="Settings"
           >
-            <BarChart3 className="w-3.5 h-3.5 text-[#d99b38]" />
-            {effectiveScreen !== 'PLAYING' && (
-              <span className="hidden sm:inline">Stats</span>
-            )}
+            <Settings
+              className={`w-4 h-4 sm:w-3.5 sm:h-3.5 transition-transform duration-200 ${
+                settingsMenuOpen ? 'rotate-45' : ''
+              }`}
+            />
           </button>
-          <button
-            type="button"
-            onClick={() => setThemeOpen(true)}
-            className={`h-7 rounded-md text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 cursor-pointer transition hover:opacity-90 ${
-              effectiveScreen === 'PLAYING' ? 'w-6 sm:w-7 px-0' : 'px-2'
-            }`}
-            style={{
-              backgroundColor: activeTemplate.surfaceSubtle,
-              border: `1px solid ${activeTemplate.headerBorder}`,
-              color: activeTemplate.textMain,
-            }}
-            aria-label="Choose board and piece design"
-            title="Board & Guti styles"
-          >
-            <Palette className="w-3.5 h-3.5" />
-            {effectiveScreen !== 'PLAYING' && (
-              <span className="hidden sm:inline">Style</span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              setRulesOpenFor(effectiveScreen === 'TITLE' ? selectedTitleGame : activeGameId)
-            }
-            className={`h-7 rounded-md text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 cursor-pointer transition hover:opacity-90 ${
-              effectiveScreen === 'PLAYING' ? 'w-6 sm:w-7 px-0' : 'px-2'
-            }`}
-            style={{
-              backgroundColor: activeTemplate.surfaceSubtle,
-              border: `1px solid ${activeTemplate.headerBorder}`,
-              color: activeTemplate.textMain,
-            }}
-            aria-label="Open game rules"
-            title="Rules"
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            {effectiveScreen !== 'PLAYING' && (
-              <span className="hidden sm:inline">Rules</span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setMuted(sound.toggleMute())}
-            className={`h-7 rounded-md flex items-center justify-center cursor-pointer transition hover:opacity-90 ${
-              effectiveScreen === 'PLAYING' ? 'w-6 sm:w-7' : 'w-7'
-            }`}
-            style={{
-              backgroundColor: activeTemplate.surfaceSubtle,
-              border: `1px solid ${activeTemplate.headerBorder}`,
-              color: activeTemplate.textMain,
-            }}
-            aria-label={muted ? 'Unmute sound' : 'Mute sound'}
-            title={muted ? 'Unmute' : 'Mute'}
-          >
-            {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-          </button>
+
+          {settingsMenuOpen && (
+            <div
+              role="menu"
+              aria-label="Settings menu"
+              className="absolute right-0 top-[calc(100%+8px)] z-50 w-[196px] rounded-xl bg-[#20130e]/98 backdrop-blur-md border border-[#6e4c34] shadow-[0_18px_42px_rgba(0,0,0,0.68)] p-1.5 flex flex-col gap-0.5 fade-in-slide font-f4t"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setSettingsMenuOpen(false);
+                  setStatsOpen(true);
+                }}
+                className="w-full h-9 px-2.5 rounded-lg flex items-center gap-2.5 text-left text-xs font-semibold text-[#f8efe2] hover:bg-[#322018] transition cursor-pointer"
+              >
+                <BarChart3 className="w-3.5 h-3.5 text-[#d99b38] shrink-0" />
+                <span>Stats &amp; History</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setSettingsMenuOpen(false);
+                  setThemeOpen(true);
+                }}
+                className="w-full h-9 px-2.5 rounded-lg flex items-center gap-2.5 text-left text-xs font-semibold text-[#f8efe2] hover:bg-[#322018] transition cursor-pointer"
+              >
+                <Palette className="w-3.5 h-3.5 text-[#d99b38] shrink-0" />
+                <span>Board &amp; Guti Style</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setSettingsMenuOpen(false);
+                  setRulesOpenFor(effectiveScreen === 'TITLE' ? selectedTitleGame : activeGameId);
+                }}
+                className="w-full h-9 px-2.5 rounded-lg flex items-center gap-2.5 text-left text-xs font-semibold text-[#f8efe2] hover:bg-[#322018] transition cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-[#d99b38] shrink-0" />
+                <span>Game Rules</span>
+              </button>
+
+              <div className="my-1 h-px bg-[#6e4c34]/40" />
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => setMuted(sound.toggleMute())}
+                className="w-full h-9 px-2.5 rounded-lg flex items-center justify-between gap-2 text-left text-xs font-semibold text-[#f8efe2] hover:bg-[#322018] transition cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  {muted ? (
+                    <VolumeX className="w-3.5 h-3.5 text-[#fca5a5] shrink-0" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5 text-[#34c77b] shrink-0" />
+                  )}
+                  <span>Sound</span>
+                </span>
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded uppercase ${
+                    muted
+                      ? 'bg-[#461817] text-[#fca5a5]'
+                      : 'bg-[#173d2d] text-[#86efac]'
+                  }`}
+                >
+                  {muted ? 'Off' : 'On'}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Sleek turn timer progress bar integrated into the header bottom border */}
@@ -2797,50 +2841,68 @@ export default function App() {
         />
       )}
 
-      {/* Temporary AI Studio Feature Test Lab (remove once user finishes testing) */}
-      <DevTestDock
-        isPlayingGuti16={effectiveScreen === 'PLAYING' && activeGameId === 'guti16'}
-        onStartChainJumpDemo={handleStartChainJumpDemo}
-        onTriggerCombo={(count) => {
-          if (effectiveScreen !== 'PLAYING') {
-            handleStartChainJumpDemo();
-          }
-          triggerCombo(count, false);
-        }}
-        onSendTestReaction={() => {
-          if (effectiveScreen !== 'PLAYING') {
-            handleStartChainJumpDemo();
-          }
-          const emoji =
-            QUICK_REACTIONS[Math.floor(Math.random() * QUICK_REACTIONS.length)];
-          spawnReaction(emoji, 1, 'Opponent');
-        }}
-        onPreviewTimerLow={handleTestPreviewTimer}
-        onTriggerHint={() => {
-          if (effectiveScreen !== 'PLAYING') {
-            handleStartChainJumpDemo();
-            window.setTimeout(() => {
-              const s = chooseGuti16BotMove(guti16Ref.current, 'hard');
-              if (s && !('endChain' in s)) {
-                setHintMove({ from: s.from, to: s.to });
-                sound.playHint();
+      {/* Temporary AI Studio Feature Test Lab — strictly hidden in Free4Talk & production builds */}
+      {!inFree4Talk &&
+        (import.meta.env.DEV ||
+          (typeof window !== 'undefined' &&
+            (window.location.hostname === 'localhost' ||
+              window.location.hostname === '127.0.0.1' ||
+              window.location.hostname.endsWith('.run.app')))) &&
+        !(
+          typeof document !== 'undefined' &&
+          document.referrer.includes('free4talk.com')
+        ) &&
+        !(
+          typeof window !== 'undefined' &&
+          Array.from(
+            (window.location as unknown as { ancestorOrigins?: DOMStringList })
+              .ancestorOrigins ?? []
+          ).some((origin) => origin.includes('free4talk.com'))
+        ) && (
+          <DevTestDock
+            isPlayingGuti16={effectiveScreen === 'PLAYING' && activeGameId === 'guti16'}
+            onStartChainJumpDemo={handleStartChainJumpDemo}
+            onTriggerCombo={(count) => {
+              if (effectiveScreen !== 'PLAYING') {
+                handleStartChainJumpDemo();
               }
-            }, 80);
-            return;
-          }
-          handleShowHint();
-        }}
-        onTriggerDrawOffer={() => {
-          if (effectiveScreen !== 'PLAYING') {
-            handleStartChainJumpDemo();
-          }
-          setDrawModal({ mode: 'incoming', fromSlot: 1 });
-          sound.playDrawOffer();
-        }}
-        onRecordSampleWin={handleTestRecordSampleWin}
-        onOpenStats={() => setStatsOpen(true)}
-        onPreviewResult={handleTestPreviewResult}
-      />
+              triggerCombo(count, false);
+            }}
+            onSendTestReaction={() => {
+              if (effectiveScreen !== 'PLAYING') {
+                handleStartChainJumpDemo();
+              }
+              const emoji =
+                QUICK_REACTIONS[Math.floor(Math.random() * QUICK_REACTIONS.length)];
+              spawnReaction(emoji, 1, 'Opponent');
+            }}
+            onPreviewTimerLow={handleTestPreviewTimer}
+            onTriggerHint={() => {
+              if (effectiveScreen !== 'PLAYING') {
+                handleStartChainJumpDemo();
+                window.setTimeout(() => {
+                  const s = chooseGuti16BotMove(guti16Ref.current, 'hard');
+                  if (s && !('endChain' in s)) {
+                    setHintMove({ from: s.from, to: s.to });
+                    sound.playHint();
+                  }
+                }, 80);
+                return;
+              }
+              handleShowHint();
+            }}
+            onTriggerDrawOffer={() => {
+              if (effectiveScreen !== 'PLAYING') {
+                handleStartChainJumpDemo();
+              }
+              setDrawModal({ mode: 'incoming', fromSlot: 1 });
+              sound.playDrawOffer();
+            }}
+            onRecordSampleWin={handleTestRecordSampleWin}
+            onOpenStats={() => setStatsOpen(true)}
+            onPreviewResult={handleTestPreviewResult}
+          />
+        )}
     </div>
   );
 }
