@@ -34,6 +34,16 @@ export const Guti3Board: React.FC<Guti3BoardProps> = ({
   const boardTheme = getGutiBoardTheme(boardThemeId);
   const pieceTheme = getGutiPieceTheme(pieceThemeId);
 
+  // Rotate board 180° for Player 2 so each player always sees their own beads at the bottom
+  const isFlipped = mySlot === 1;
+  const displayCoords = useMemo(
+    () =>
+      GUTI3_COORDS.map((pt) =>
+        isFlipped ? { x: 360 - pt.x, y: 360 - pt.y } : pt
+      ),
+    [isFlipped]
+  );
+
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragBeadRef = useRef<SVGGElement | null>(null);
   const glideBeadRef = useRef<SVGGElement | null>(null);
@@ -103,8 +113,8 @@ export const Guti3Board: React.FC<Guti3BoardProps> = ({
     if (!glide) return;
     const el = glideBeadRef.current;
     if (!el) return;
-    const fromPt = GUTI3_COORDS[glide.from];
-    const toPt = GUTI3_COORDS[glide.to];
+    const fromPt = displayCoords[glide.from];
+    const toPt = displayCoords[glide.to];
     el.style.transition = 'none';
     el.style.transform = `translate3d(${fromPt.x}px, ${fromPt.y}px, 0)`;
 
@@ -122,7 +132,7 @@ export const Guti3Board: React.FC<Guti3BoardProps> = ({
       cancelAnimationFrame(r1);
       cancelAnimationFrame(r2);
     };
-  }, [glide]);
+  }, [glide, displayCoords]);
 
   useEffect(() => {
     return () => {
@@ -229,7 +239,7 @@ export const Guti3Board: React.FC<Guti3BoardProps> = ({
     let best: number | null = null;
     let bestDist = 52;
     for (const t of d.targets) {
-      const dist = Math.hypot(GUTI3_COORDS[t].x - pt.x, GUTI3_COORDS[t].y - pt.y);
+      const dist = Math.hypot(displayCoords[t].x - pt.x, displayCoords[t].y - pt.y);
       if (dist < bestDist) {
         bestDist = dist;
         best = t;
@@ -339,7 +349,7 @@ export const Guti3Board: React.FC<Guti3BoardProps> = ({
                   y1={60}
                   x2={308}
                   y2={60}
-                  stroke={boardTheme.homeBandP1}
+                  stroke={isFlipped ? boardTheme.homeBandP0 : boardTheme.homeBandP1}
                   strokeWidth={11}
                   strokeLinecap="round"
                 />
@@ -348,7 +358,7 @@ export const Guti3Board: React.FC<Guti3BoardProps> = ({
                   y1={300}
                   x2={308}
                   y2={300}
-                  stroke={boardTheme.homeBandP0}
+                  stroke={isFlipped ? boardTheme.homeBandP1 : boardTheme.homeBandP0}
                   strokeWidth={11}
                   strokeLinecap="round"
                 />
@@ -359,20 +369,20 @@ export const Guti3Board: React.FC<Guti3BoardProps> = ({
             {GUTI3_EDGES.map(([a, b]) => (
               <g key={`${a}-${b}`}>
                 <line
-                  x1={GUTI3_COORDS[a].x}
-                  y1={GUTI3_COORDS[a].y}
-                  x2={GUTI3_COORDS[b].x}
-                  y2={GUTI3_COORDS[b].y}
+                  x1={displayCoords[a].x}
+                  y1={displayCoords[a].y}
+                  x2={displayCoords[b].x}
+                  y2={displayCoords[b].y}
                   stroke={boardTheme.edgeHighlight}
                   strokeWidth={6}
                   strokeLinecap="round"
                   opacity={0.35}
                 />
                 <line
-                  x1={GUTI3_COORDS[a].x}
-                  y1={GUTI3_COORDS[a].y}
-                  x2={GUTI3_COORDS[b].x}
-                  y2={GUTI3_COORDS[b].y}
+                  x1={displayCoords[a].x}
+                  y1={displayCoords[a].y}
+                  x2={displayCoords[b].x}
+                  y2={displayCoords[b].y}
                   stroke={boardTheme.edgeStroke}
                   strokeWidth={4}
                   strokeLinecap="round"
@@ -384,20 +394,20 @@ export const Guti3Board: React.FC<Guti3BoardProps> = ({
             {state.winLine && (
               <g className="win-glow">
                 <line
-                  x1={GUTI3_COORDS[state.winLine[0]].x}
-                  y1={GUTI3_COORDS[state.winLine[0]].y}
-                  x2={GUTI3_COORDS[state.winLine[2]].x}
-                  y2={GUTI3_COORDS[state.winLine[2]].y}
+                  x1={displayCoords[state.winLine[0]].x}
+                  y1={displayCoords[state.winLine[0]].y}
+                  x2={displayCoords[state.winLine[2]].x}
+                  y2={displayCoords[state.winLine[2]].y}
                   stroke="#fef08a"
                   strokeWidth={17}
                   strokeLinecap="round"
                   opacity={0.48}
                 />
                 <line
-                  x1={GUTI3_COORDS[state.winLine[0]].x}
-                  y1={GUTI3_COORDS[state.winLine[0]].y}
-                  x2={GUTI3_COORDS[state.winLine[2]].x}
-                  y2={GUTI3_COORDS[state.winLine[2]].y}
+                  x1={displayCoords[state.winLine[0]].x}
+                  y1={displayCoords[state.winLine[0]].y}
+                  x2={displayCoords[state.winLine[2]].x}
+                  y2={displayCoords[state.winLine[2]].y}
                   stroke="#22c55e"
                   strokeWidth={9}
                   strokeLinecap="round"
@@ -407,7 +417,7 @@ export const Guti3Board: React.FC<Guti3BoardProps> = ({
             )}
 
             {/* Empty points & target rings */}
-            {GUTI3_COORDS.map((pt, idx) => {
+            {displayCoords.map((pt, idx) => {
               const piece = state.board[idx];
               const isValidTarget =
                 isMyInteractiveTurn &&
@@ -468,7 +478,7 @@ export const Guti3Board: React.FC<Guti3BoardProps> = ({
             })}
 
             {/* Pieces (zero SVG filter blur for silky 60/120fps drag!) */}
-            {GUTI3_COORDS.map((pt, idx) => {
+            {displayCoords.map((pt, idx) => {
               const piece = state.board[idx];
               if (piece === null) return null;
               if (draggingFrom === idx) return null;
@@ -561,7 +571,7 @@ export const Guti3Board: React.FC<Guti3BoardProps> = ({
                 className="pointer-events-none"
                 style={{
                   willChange: 'transform',
-                  transform: `translate3d(${GUTI3_COORDS[glide.from].x}px, ${GUTI3_COORDS[glide.from].y}px, 0)`,
+                  transform: `translate3d(${displayCoords[glide.from].x}px, ${displayCoords[glide.from].y}px, 0)`,
                 }}
               >
                 <circle cx={0} cy={3.5} r={21} fill="rgba(16, 8, 2, 0.32)" />
@@ -620,7 +630,7 @@ export const Guti3Board: React.FC<Guti3BoardProps> = ({
         </div>
       </div>
 
-      <p className="font-f4t text-xs text-[#cfe0d7] text-center px-2 compact-hide-landscape">
+      <p className="font-f4t text-xs text-[#ccb59c] text-center px-2 compact-hide-landscape">
         {hintText}
       </p>
     </div>

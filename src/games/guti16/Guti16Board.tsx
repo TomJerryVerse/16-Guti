@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { Guti16State, PlayerSlot } from '../../types/game';
+import type {
+  ComboEvent,
+  Guti16State,
+  PlayerSlot,
+  ReactionBubble,
+} from '../../types/game';
 import {
   GUTI16_EDGES,
   GUTI16_NODES,
@@ -21,24 +26,72 @@ interface Guti16BoardProps {
   mySlot: PlayerSlot | null;
   boardThemeId?: GutiBoardThemeId;
   pieceThemeId?: GutiPieceThemeId;
+  hintMove?: { from: number; to: number } | null;
+  comboEvent?: ComboEvent | null;
+  reactions?: ReactionBubble[];
   onMove: (from: number, to: number) => void;
   onEndChain: () => void;
+}
+
+interface GlideState {
+  from: number;
+  to: number;
+  player: PlayerSlot;
+  isCapture: boolean;
+  /** Optional custom starting coordinates in SVG viewBox space (for smooth drag snap-back). */
+  startX?: number;
+  startY?: number;
+  duration: number;
+}
+
+const SPARK_VECTORS = [
+  { sx: 0, sy: -26 },
+  { sx: 23, sy: -13 },
+  { sx: 23, sy: 13 },
+  { sx: 0, sy: 26 },
+  { sx: -23, sy: 13 },
+  { sx: -23, sy: -13 },
+];
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || !window.matchMedia) return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
 const CapturedTray: React.FC<{
   count: number;
   beadClass: string;
 }> = ({ count, beadClass }) => {
-  if (count === 0) return null;
   return (
-    <div className="flex items-center justify-center gap-1 min-h-[12px] flex-wrap max-w-[300px]">
-      {Array.from({ length: count }).map((_, i) => (
+    <div
+      className={`h-[26px] min-w-[92px] max-w-[304px] px-2.5 rounded-full flex items-center justify-center gap-1.5 border transition-colors duration-200 ${
+        count > 0
+          ? 'bg-[#120a07]/72 border-[#6e4c34]/45 shadow-[inset_0_1px_4px_rgba(0,0,0,0.62)]'
+          : 'bg-[#120a07]/38 border-[#6e4c34]/22 shadow-[inset_0_1px_3px_rgba(0,0,0,0.42)]'
+      }`}
+      aria-label={`Captured beads: ${count}`}
+    >
+      {count === 0 ? (
         <span
-          key={i}
-          className={`w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full border shrink-0 ${beadClass}`}
+          className="h-[3px] w-10 rounded-full bg-[#6e4c34]/30"
           aria-hidden="true"
         />
-      ))}
+      ) : (
+        <>
+          <div className="flex items-center -space-x-[3px] shrink-0">
+            {Array.from({ length: count }).map((_, i) => (
+              <span
+                key={i}
+                className={`w-[11px] h-[11px] sm:w-3 sm:h-3 rounded-full border shrink-0 shadow-[0_1px_2px_rgba(0,0,0,0.72),0_0_0_1px_rgba(248,239,226,0.24)] ${beadClass}`}
+                aria-hidden="true"
+              />
+            ))}
+          </div>
+          <span className="font-f4t text-[11px] font-semibold text-[#e6d3bd] tabular-nums leading-none pl-0.5 shrink-0">
+            ×{count}
+          </span>
+        </>
+      )}
     </div>
   );
 };
@@ -49,15 +102,36 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
   mySlot,
   boardThemeId = 'classic',
   pieceThemeId = 'classic',
+  hintMove = null,
+  comboEvent = null,
+  reactions = [],
   onMove,
   onEndChain,
 }) => {
   const boardTheme = getGutiBoardTheme(boardThemeId);
   const pieceTheme = getGutiPieceTheme(pieceThemeId);
+  const isDarkBoard =
+    boardThemeId === 'walnut' ||
+    boardThemeId === 'emerald' ||
+    boardThemeId === 'slate';
+
+  // Rotate board 180° for Player 2 so each player always sees their own beads at the bottom
+  const isFlipped = mySlot === 1;
+  const displayNodes = useMemo(
+    () =>
+      GUTI16_NODES.map((n) =>
+        isFlipped ? { ...n, x: 360 - n.x, y: 520 - n.y } : n
+      ),
+    [isFlipped]
+  );
 
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const boardFrameRef = useRef<HTMLDivElement | null>(null);
   const dragBeadRef = useRef<SVGGElement | null>(null);
+  const dragLineRef = useRef<SVGLineElement | null>(null);
   const glideBeadRef = useRef<SVGGElement | null>(null);
+  const glideInnerRef = useRef<SVGGElement | null>(null);
+  const glideShadowRef = useRef<SVGCircleElement | null>(null);
   const cachedRectRef = useRef<DOMRect | null>(null);
   const dragRafRef = useRef<number | null>(null);
 
@@ -76,16 +150,15 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
 
   const [selected, setSelected] = useState<number | null>(null);
   const [draggingFrom, setDraggingFrom] = useState<number | null>(null);
+  const [dragInitPos, setDragInitPos] = useState<{ x: number; y: number } | null>(null);
   const [snapTarget, setSnapTarget] = useState<number | null>(null);
-  const [glide, setGlide] = useState<{
-    from: number;
-    to: number;
-    player: PlayerSlot;
-  } | null>(null);
-  const [captureFlash, setCaptureFlash] = useState<number | null>(null);
+  const [glide, setGlide] = useState<GlideState | null>(null);
+  const [captureFlash, setCaptureFlash] = useState<{ idx: number; key: number } | null>(null);
+  const [landingRipple, setLandingRipple] = useState<{ idx: number; key: number } | null>(null);
 
   const lastMoveSeenRef = useRef<number>(state.moveCount);
   const skipNextGlideRef = useRef<boolean>(false);
+  const fxCounterRef = useRef<number>(0);
 
   useEffect(() => {
     if (state.chainPiece !== null) {
@@ -94,62 +167,141 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
       setSelected(null);
     }
     setDraggingFrom(null);
+    setDragInitPos(null);
     setSnapTarget(null);
     dragRef.current = null;
   }, [state.turn, state.moveCount, state.chainPiece, state.winner]);
 
-  // Smooth slide animation for moves that weren't just dragged directly
+  // Smooth slide / capture-hop animation for moves that weren't just dragged directly
   useEffect(() => {
     if (state.moveCount > 0 && state.moveCount !== lastMoveSeenRef.current && state.lastMove) {
       lastMoveSeenRef.current = state.moveCount;
       const { from, to, player, captured } = state.lastMove;
-      let t2: number | undefined;
-      if (captured !== null) {
-        setCaptureFlash(captured);
-        t2 = window.setTimeout(() => setCaptureFlash(null), 460);
+      const isCapture = captured !== null;
+      const fxKey = ++fxCounterRef.current;
+
+      const timers: number[] = [];
+
+      if (isCapture) {
+        setCaptureFlash({ idx: captured, key: fxKey });
+        timers.push(window.setTimeout(() => setCaptureFlash(null), 500));
       }
+
       if (skipNextGlideRef.current) {
         skipNextGlideRef.current = false;
+        setLandingRipple({ idx: to, key: fxKey });
+        timers.push(window.setTimeout(() => setLandingRipple(null), 380));
         return () => {
-          if (t2) window.clearTimeout(t2);
+          timers.forEach((id) => window.clearTimeout(id));
         };
       }
-      setGlide({ from, to, player });
-      const t1 = window.setTimeout(() => setGlide(null), 205);
+
+      if (prefersReducedMotion()) {
+        return () => {
+          timers.forEach((id) => window.clearTimeout(id));
+        };
+      }
+
+      const duration = isCapture ? 290 : 215;
+      setGlide({ from, to, player, isCapture, duration });
+      timers.push(
+        window.setTimeout(() => {
+          setGlide(null);
+          setLandingRipple({ idx: to, key: fxKey });
+        }, duration + 10)
+      );
+      timers.push(window.setTimeout(() => setLandingRipple(null), duration + 380));
+
       return () => {
-        window.clearTimeout(t1);
-        if (t2) window.clearTimeout(t2);
+        timers.forEach((id) => window.clearTimeout(id));
       };
     }
     lastMoveSeenRef.current = state.moveCount;
     skipNextGlideRef.current = false;
   }, [state.moveCount, state.lastMove]);
 
-  // Double rAF GPU-accelerated slide transition
+  // GPU-composited glide & parabolic capture hop via Web Animations API
   useEffect(() => {
     if (!glide) return;
-    const el = glideBeadRef.current;
-    if (!el) return;
-    const fromPt = GUTI16_NODES[glide.from];
-    const toPt = GUTI16_NODES[glide.to];
-    el.style.transition = 'none';
-    el.style.transform = `translate3d(${fromPt.x}px, ${fromPt.y}px, 0)`;
+    const outer = glideBeadRef.current;
+    const inner = glideInnerRef.current;
+    const shadow = glideShadowRef.current;
+    if (!outer) return;
 
-    let r1 = 0;
-    let r2 = 0;
-    r1 = requestAnimationFrame(() => {
-      r2 = requestAnimationFrame(() => {
+    const fromX = glide.startX ?? displayNodes[glide.from].x;
+    const fromY = glide.startY ?? displayNodes[glide.from].y;
+    const toPt = displayNodes[glide.to];
+
+    const anims: Animation[] = [];
+
+    if (typeof outer.animate === 'function') {
+      const moveAnim = outer.animate(
+        [
+          { transform: `translate3d(${fromX}px, ${fromY}px, 0)` },
+          { transform: `translate3d(${toPt.x}px, ${toPt.y}px, 0)` },
+        ],
+        {
+          duration: glide.duration,
+          easing: glide.isCapture
+            ? 'cubic-bezier(0.25, 0.85, 0.35, 1)'
+            : 'cubic-bezier(0.22, 1, 0.36, 1)',
+          fill: 'forwards',
+        }
+      );
+      anims.push(moveAnim);
+
+      if (inner && typeof inner.animate === 'function') {
+        const hopFrames = glide.isCapture
+          ? [
+              { transform: 'translate3d(0, 0, 0) scale(1)' },
+              { transform: 'translate3d(0, -9px, 0) scale(1.26)', offset: 0.45 },
+              { transform: 'translate3d(0, 0, 0) scale(0.96)', offset: 0.86 },
+              { transform: 'translate3d(0, 0, 0) scale(1)' },
+            ]
+          : [
+              { transform: 'scale(1.06)' },
+              { transform: 'scale(1.02)', offset: 0.7 },
+              { transform: 'scale(1)' },
+            ];
+        anims.push(
+          inner.animate(hopFrames, {
+            duration: glide.duration,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            fill: 'forwards',
+          })
+        );
+      }
+
+      if (shadow && typeof shadow.animate === 'function' && glide.isCapture) {
+        anims.push(
+          shadow.animate(
+            [
+              { transform: 'translate3d(0, 0, 0) scale(1)', opacity: 0.36 },
+              { transform: 'translate3d(0, 7px, 0) scale(0.86)', opacity: 0.22, offset: 0.45 },
+              { transform: 'translate3d(0, 0, 0) scale(1)', opacity: 0.36 },
+            ],
+            {
+              duration: glide.duration,
+              easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+              fill: 'forwards',
+            }
+          )
+        );
+      }
+    } else {
+      outer.style.transition = 'none';
+      outer.style.transform = `translate3d(${fromX}px, ${fromY}px, 0)`;
+      requestAnimationFrame(() => {
         if (!glideBeadRef.current) return;
-        glideBeadRef.current.style.transition =
-          'transform 175ms cubic-bezier(0.22, 1, 0.36, 1)';
+        glideBeadRef.current.style.transition = `transform ${glide.duration}ms cubic-bezier(0.22, 1, 0.36, 1)`;
         glideBeadRef.current.style.transform = `translate3d(${toPt.x}px, ${toPt.y}px, 0)`;
       });
-    });
+    }
+
     return () => {
-      cancelAnimationFrame(r1);
-      cancelAnimationFrame(r2);
+      anims.forEach((a) => a.cancel());
     };
-  }, [glide]);
+  }, [glide, displayNodes]);
 
   useEffect(() => {
     return () => {
@@ -157,12 +309,34 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
     };
   }, []);
 
+  // Trigger subtle board shake without remounting SVG or interrupting bead animations
+  useEffect(() => {
+    if (!comboEvent || comboEvent.count < 2 || prefersReducedMotion()) return;
+    const el = boardFrameRef.current;
+    if (!el || typeof el.animate !== 'function') return;
+    const anim = el.animate(
+      [
+        { transform: 'translate3d(0, 0, 0)' },
+        { transform: 'translate3d(-4px, 1px, 0)', offset: 0.18 },
+        { transform: 'translate3d(4px, -1px, 0)', offset: 0.36 },
+        { transform: 'translate3d(-3px, 1px, 0)', offset: 0.54 },
+        { transform: 'translate3d(2px, 0, 0)', offset: 0.72 },
+        { transform: 'translate3d(0, 0, 0)' },
+      ],
+      {
+        duration: 320,
+        easing: 'cubic-bezier(0.36, 0.07, 0.19, 0.97)',
+      }
+    );
+    return () => anim.cancel();
+  }, [comboEvent]);
+
   const isMyInteractiveTurn =
     canInteract &&
     state.winner === null &&
     (mySlot === null || state.turn === mySlot);
 
-  // Precompute jump-capable beads ONCE per state change (fixes lag on 37 nodes!)
+  // Precompute jump-capable beads ONCE per state change
   const jumpCapableSet = useMemo(() => {
     const s = new Set<number>();
     if (!isMyInteractiveTurn) return s;
@@ -203,6 +377,13 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
     const el = dragBeadRef.current;
     if (!d || !el) return;
     el.style.transform = `translate3d(${d.x}px, ${d.y}px, 0)`;
+
+    const line = dragLineRef.current;
+    if (line) {
+      const targetPt = d.snapTarget !== null ? displayNodes[d.snapTarget] : d;
+      line.setAttribute('x2', String(targetPt.x));
+      line.setAttribute('y2', String(targetPt.y));
+    }
   };
 
   const handleEmptyTargetClick = (idx: number) => {
@@ -267,21 +448,22 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
     d.x = pt.x;
     d.y = pt.y;
 
-    if (!d.moved && Math.hypot(pt.x - d.startX, pt.y - d.startY) > 10) {
+    if (!d.moved && Math.hypot(pt.x - d.startX, pt.y - d.startY) > 9) {
       d.moved = true;
       sound.playSelect();
       haptic(8);
       setSelected(d.from);
       setDraggingFrom(d.from);
+      setDragInitPos({ x: pt.x, y: pt.y });
     }
 
     if (!d.moved) return;
 
     const allTargets = [...d.jumps.map((j) => j.to), ...d.steps];
     let best: number | null = null;
-    let bestDist = 44;
+    let bestDist = 46;
     for (const t of allTargets) {
-      const dist = Math.hypot(GUTI16_NODES[t].x - pt.x, GUTI16_NODES[t].y - pt.y);
+      const dist = Math.hypot(displayNodes[t].x - pt.x, displayNodes[t].y - pt.y);
       if (dist < bestDist) {
         bestDist = dist;
         best = t;
@@ -289,6 +471,7 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
     }
     if (best !== d.snapTarget) {
       d.snapTarget = best;
+      if (best !== null) haptic(5);
       setSnapTarget(best);
     }
 
@@ -312,14 +495,15 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
       // Ignore release errors
     }
 
-    const { from, moved, snapTarget: target, steps, jumps } = d;
+    const { from, moved, snapTarget: target, steps, jumps, x, y } = d;
     dragRef.current = null;
     cachedRectRef.current = null;
     setDraggingFrom(null);
+    setDragInitPos(null);
     setSnapTarget(null);
 
     if (!moved) {
-      // Crisp tap behavior with one-tap smart move!
+      // Crisp tap behavior with one-tap smart move
       if (state.chainPiece !== null) return;
       if (selected === from) {
         setSelected(null);
@@ -346,6 +530,22 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
       onMove(from, target);
       setSelected(null);
     } else {
+      // Smooth elastic snap-back to origin when released off-target
+      if (!prefersReducedMotion()) {
+        const player = state.board[from] ?? state.turn;
+        setGlide({
+          from,
+          to: from,
+          player,
+          isCapture: false,
+          startX: x,
+          startY: y,
+          duration: 165,
+        });
+        window.setTimeout(() => {
+          setGlide((cur) => (cur && cur.from === from && cur.to === from ? null : cur));
+        }, 175);
+      }
       setSelected(from);
     }
   };
@@ -369,18 +569,40 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
       ? 'Capture available — drag or tap gold-ringed bead'
       : 'Drag or tap a bead (1-tap auto-slides)';
 
+  const lastFromPt = state.lastMove ? displayNodes[state.lastMove.from] : null;
+  const lastToPt = state.lastMove ? displayNodes[state.lastMove.to] : null;
+  const lastWasCapture = state.lastMove?.captured !== null;
+  const dragOriginPt = draggingFrom !== null ? displayNodes[draggingFrom] : null;
+  const hintFromPt = hintMove ? displayNodes[hintMove.from] : null;
+  const hintToPt = hintMove ? displayNodes[hintMove.to] : null;
+
+  const comboLabel =
+    comboEvent && comboEvent.count >= 2
+      ? comboEvent.count === 2
+        ? 'DOUBLE!'
+        : comboEvent.count === 3
+        ? 'TRIPLE!'
+        : comboEvent.count === 4
+        ? 'MEGA!'
+        : 'UNSTOPPABLE!'
+      : '';
+
   return (
     <div className="flex flex-col items-center justify-center w-full h-full min-h-0 gap-1.5">
-      {/* Top tray: Seat 1 beads captured by Seat 2 */}
+      {/* Top tray: fixed height so board never jumps on capture */}
       <div className="compact-hide-landscape shrink-0">
-        <CapturedTray count={state.captured[1]} beadClass={pieceTheme.trayP0Class} />
+        <CapturedTray
+          count={isFlipped ? state.captured[0] : state.captured[1]}
+          beadClass={isFlipped ? pieceTheme.trayP1Class : pieceTheme.trayP0Class}
+        />
       </div>
 
       <div
-        className={`relative h-full max-h-[500px] w-auto max-w-full aspect-[360/520] compact-board-wrap rounded-2xl border-2 shadow-[0_18px_42px_rgba(0,0,0,0.48),inset_0_2px_6px_rgba(255,240,210,0.24)] p-1.5 sm:p-2.5 transition-colors duration-200 ${boardTheme.outerClass}`}
+        ref={boardFrameRef}
+        className={`relative h-full max-h-[500px] w-auto max-w-full aspect-[360/520] compact-board-wrap rounded-2xl border-2 shadow-[0_20px_46px_rgba(0,0,0,0.52),inset_0_2px_6px_rgba(255,240,210,0.28)] p-1.5 sm:p-2.5 transition-colors duration-200 ${boardTheme.outerClass}`}
       >
         <div
-          className={`w-full h-full rounded-xl border overflow-hidden relative transition-colors duration-200 ${boardTheme.innerClass}`}
+          className={`w-full h-full rounded-xl border overflow-hidden relative shadow-[inset_0_2px_10px_rgba(0,0,0,0.24)] transition-colors duration-200 ${boardTheme.innerClass}`}
         >
           <svg
             ref={svgRef}
@@ -393,43 +615,119 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
             aria-label="16 Guti Sholo Guti board"
           >
             <defs>
-              <radialGradient id="guti16P0" cx="35%" cy="30%" r="70%">
+              <radialGradient id="guti16P0" cx="34%" cy="28%" r="72%">
                 <stop offset="0%" stopColor={pieceTheme.p0Stops[0]} />
-                <stop offset="55%" stopColor={pieceTheme.p0Stops[1]} />
+                <stop offset="52%" stopColor={pieceTheme.p0Stops[1]} />
                 <stop offset="100%" stopColor={pieceTheme.p0Stops[2]} />
               </radialGradient>
-              <radialGradient id="guti16P1" cx="35%" cy="30%" r="70%">
+              <radialGradient id="guti16P1" cx="34%" cy="28%" r="72%">
                 <stop offset="0%" stopColor={pieceTheme.p1Stops[0]} />
-                <stop offset="48%" stopColor={pieceTheme.p1Stops[1]} />
+                <stop offset="46%" stopColor={pieceTheme.p1Stops[1]} />
                 <stop offset="100%" stopColor={pieceTheme.p1Stops[2]} />
+              </radialGradient>
+              {/* Subtle organic wood grain / woven surface texture */}
+              <pattern
+                id="guti16WoodGrain"
+                width="360"
+                height="48"
+                patternUnits="userSpaceOnUse"
+              >
+                <path
+                  d="M0 9 Q90 5 180 10 T360 8"
+                  fill="none"
+                  stroke={isDarkBoard ? 'rgba(255,244,214,0.035)' : 'rgba(92,50,18,0.06)'}
+                  strokeWidth="1.2"
+                />
+                <path
+                  d="M0 21 Q110 26 220 19 T360 22"
+                  fill="none"
+                  stroke={isDarkBoard ? 'rgba(0,0,0,0.09)' : 'rgba(92,50,18,0.045)'}
+                  strokeWidth="1.5"
+                />
+                <path
+                  d="M0 33 Q75 29 195 35 T360 32"
+                  fill="none"
+                  stroke={isDarkBoard ? 'rgba(255,244,214,0.025)' : 'rgba(255,246,220,0.08)'}
+                  strokeWidth="1"
+                />
+                <path
+                  d="M0 44 Q130 40 245 45 T360 42"
+                  fill="none"
+                  stroke={isDarkBoard ? 'rgba(0,0,0,0.08)' : 'rgba(76,40,14,0.05)'}
+                  strokeWidth="1.1"
+                />
+              </pattern>
+              {/* Soft edge vignette for sculpted depth */}
+              <radialGradient id="guti16Vignette" cx="50%" cy="50%" r="72%">
+                <stop offset="56%" stopColor="rgba(0,0,0,0)" />
+                <stop
+                  offset="100%"
+                  stopColor={isDarkBoard ? 'rgba(0,0,0,0.34)' : 'rgba(66,34,10,0.22)'}
+                />
               </radialGradient>
             </defs>
 
-            {/* Subtle center 5x5 battlefield tint */}
+            {/* Surface grain & vignette */}
+            <rect
+              x={0}
+              y={0}
+              width={360}
+              height={520}
+              fill="url(#guti16WoodGrain)"
+              className="pointer-events-none"
+            />
+            <rect
+              x={0}
+              y={0}
+              width={360}
+              height={520}
+              fill="url(#guti16Vignette)"
+              className="pointer-events-none"
+            />
+
+            {/* Subtle center 5x5 battlefield inlay */}
             <rect
               x={48}
               y={148}
               width={264}
               height={224}
-              rx={6}
+              rx={8}
               fill={boardTheme.fieldTint}
+              stroke={boardTheme.edgeHighlight}
+              strokeWidth={1}
+              strokeOpacity={0.28}
+              className="pointer-events-none"
             />
+
+            {/* Subtle corner inlay ticks on outer board */}
+            <g
+              stroke={boardTheme.edgeStroke}
+              strokeWidth={1.2}
+              opacity={0.22}
+              fill="none"
+              className="pointer-events-none"
+            >
+              <path d="M16 28 V16 H28" />
+              <path d="M332 16 H344 V28" />
+              <path d="M16 492 V504 H28" />
+              <path d="M332 504 H344 V492" />
+            </g>
 
             {/* Drawn Sholo Guti lines */}
             {GUTI16_EDGES.map(([a, b]) => {
-              const p1 = GUTI16_NODES[a];
-              const p2 = GUTI16_NODES[b];
+              const p1 = displayNodes[a];
+              const p2 = displayNodes[b];
               return (
-                <g key={`${a}-${b}`}>
+                <g key={`${a}-${b}`} className="pointer-events-none">
                   <line
                     x1={p1.x}
                     y1={p1.y}
                     x2={p2.x}
                     y2={p2.y}
                     stroke={boardTheme.edgeHighlight}
-                    strokeWidth={4.5}
+                    strokeWidth={4.6}
                     strokeLinecap="round"
-                    opacity={0.3}
+                    opacity={0.28}
                   />
                   <line
                     x1={p1.x}
@@ -437,17 +735,43 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
                     x2={p2.x}
                     y2={p2.y}
                     stroke={boardTheme.edgeStroke}
-                    strokeWidth={2.8}
+                    strokeWidth={2.7}
                     strokeLinecap="round"
                   />
                 </g>
               );
             })}
 
+            {/* Last-move trail line so opponent moves read immediately */}
+            {lastFromPt && lastToPt && draggingFrom === null && (
+              <g className="pointer-events-none">
+                <line
+                  x1={lastFromPt.x}
+                  y1={lastFromPt.y}
+                  x2={lastToPt.x}
+                  y2={lastToPt.y}
+                  stroke={lastWasCapture ? '#f59e0b' : isDarkBoard ? '#fef08a' : '#fff8e1'}
+                  strokeWidth={lastWasCapture ? 4.2 : 3.2}
+                  strokeLinecap="round"
+                  strokeDasharray={lastWasCapture ? '6 5' : '4 5'}
+                  opacity={lastWasCapture ? 0.56 : 0.42}
+                />
+                <circle
+                  cx={lastFromPt.x}
+                  cy={lastFromPt.y}
+                  r={7.5}
+                  fill={lastWasCapture ? 'rgba(245, 158, 11, 0.22)' : 'rgba(255, 248, 225, 0.2)'}
+                  stroke={lastWasCapture ? '#f59e0b' : isDarkBoard ? '#fde68a' : '#fffbeb'}
+                  strokeWidth={1.6}
+                  opacity={0.78}
+                />
+              </g>
+            )}
+
             {/* Jump path dashed preview arrows for active bead */}
             {activeTargets.jumps.map((j) => {
-              const fromPt = GUTI16_NODES[j.from];
-              const toPt = GUTI16_NODES[j.to];
+              const fromPt = displayNodes[j.from];
+              const toPt = displayNodes[j.to];
               return (
                 <line
                   key={`arrow-${j.from}-${j.to}`}
@@ -460,30 +784,130 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
                   strokeDasharray="6 5"
                   strokeLinecap="round"
                   opacity={0.85}
+                  className="pointer-events-none"
                 />
               );
             })}
 
-            {/* Capture pop ripple */}
-            {captureFlash !== null && (
-              <circle
-                cx={GUTI16_NODES[captureFlash].x}
-                cy={GUTI16_NODES[captureFlash].y}
-                r={18}
-                fill="none"
-                stroke="#ef4444"
-                strokeWidth={3.5}
-                className="capture-ring"
+            {/* Smart move hint guide arrow & pulsing rings */}
+            {hintFromPt && hintToPt && (
+              <g className="pointer-events-none">
+                <line
+                  x1={hintFromPt.x}
+                  y1={hintFromPt.y}
+                  x2={hintToPt.x}
+                  y2={hintToPt.y}
+                  stroke="#38bdf8"
+                  strokeWidth={5}
+                  strokeLinecap="round"
+                  strokeDasharray="8 6"
+                  opacity={0.92}
+                  className="hint-arrow-flow"
+                />
+                <circle
+                  cx={hintFromPt.x}
+                  cy={hintFromPt.y}
+                  r={21}
+                  fill="rgba(56, 189, 248, 0.16)"
+                  stroke="#38bdf8"
+                  strokeWidth={2.8}
+                  className="hint-ring-pulse"
+                />
+                <circle
+                  cx={hintToPt.x}
+                  cy={hintToPt.y}
+                  r={18}
+                  fill="rgba(56, 189, 248, 0.28)"
+                  stroke="#7dd3fc"
+                  strokeWidth={3}
+                  className="hint-ring-pulse"
+                />
+                <circle cx={hintToPt.x} cy={hintToPt.y} r={5} fill="#e0f2fe" />
+              </g>
+            )}
+
+            {/* Live drag guide line (updated via rAF ref, zero re-renders) */}
+            {draggingFrom !== null && dragOriginPt && dragInitPos && (
+              <line
+                ref={dragLineRef}
+                x1={dragOriginPt.x}
+                y1={dragOriginPt.y}
+                x2={snapTarget !== null ? displayNodes[snapTarget].x : dragInitPos.x}
+                y2={snapTarget !== null ? displayNodes[snapTarget].y : dragInitPos.y}
+                stroke={
+                  snapTarget !== null && activeTargets.jumps.some((j) => j.to === snapTarget)
+                    ? '#facc15'
+                    : '#f4be2a'
+                }
+                strokeWidth={3}
+                strokeDasharray="4 4"
+                strokeLinecap="round"
+                opacity={0.72}
+                className="pointer-events-none"
               />
             )}
 
+            {/* Landing ripple on move settle */}
+            {landingRipple !== null && (
+              <circle
+                key={`land-${landingRipple.key}`}
+                cx={displayNodes[landingRipple.idx].x}
+                cy={displayNodes[landingRipple.idx].y}
+                r={16}
+                fill="none"
+                stroke="#fde68a"
+                strokeWidth={2.6}
+                className="landing-ripple pointer-events-none"
+              />
+            )}
+
+            {/* Capture pop ripple + radial spark burst */}
+            {captureFlash !== null && (
+              <g key={`cap-${captureFlash.key}`} className="pointer-events-none">
+                <circle
+                  cx={displayNodes[captureFlash.idx].x}
+                  cy={displayNodes[captureFlash.idx].y}
+                  r={18}
+                  fill="none"
+                  stroke="#ef4444"
+                  strokeWidth={3.6}
+                  className="capture-ring"
+                />
+                <circle
+                  cx={displayNodes[captureFlash.idx].x}
+                  cy={displayNodes[captureFlash.idx].y}
+                  r={12}
+                  fill="rgba(251, 191, 36, 0.25)"
+                  stroke="#fde047"
+                  strokeWidth={2.4}
+                  className="capture-ring-inner"
+                />
+                {SPARK_VECTORS.map((v, i) => (
+                  <circle
+                    key={i}
+                    cx={displayNodes[captureFlash.idx].x}
+                    cy={displayNodes[captureFlash.idx].y}
+                    r={2.8}
+                    fill={i % 2 === 0 ? '#fde047' : '#fb7185'}
+                    className="capture-spark"
+                    style={
+                      {
+                        '--sx': `${v.sx}px`,
+                        '--sy': `${v.sy}px`,
+                      } as React.CSSProperties
+                    }
+                  />
+                ))}
+              </g>
+            )}
+
             {/* Empty points & target highlights */}
-            {GUTI16_NODES.map((node) => {
+            {displayNodes.map((node) => {
               const piece = state.board[node.idx];
               const isStepTarget = activeTargets.steps.includes(node.idx);
               const isJumpTarget = activeTargets.jumps.some((j) => j.to === node.idx);
               const isSnapping = snapTarget === node.idx;
-              const isLastFrom = state.lastMove?.from === node.idx;
+              const isOriginGhost = draggingFrom === node.idx;
 
               return (
                 <g
@@ -492,19 +916,6 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
                   className={isStepTarget || isJumpTarget ? 'cursor-pointer' : 'cursor-default'}
                 >
                   <circle cx={node.x} cy={node.y} r={24} fill="transparent" />
-
-                  {isLastFrom && piece === null && (
-                    <circle
-                      cx={node.x}
-                      cy={node.y}
-                      r={9}
-                      fill="none"
-                      stroke={boardTheme.edgeStroke}
-                      strokeWidth={1.8}
-                      strokeDasharray="3 2"
-                      opacity={0.45}
-                    />
-                  )}
 
                   <circle
                     cx={node.x}
@@ -515,39 +926,74 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
                     strokeWidth={1}
                   />
 
-                  {isStepTarget && piece === null && (
-                    <g>
+                  {/* Ghost origin silhouette while dragging a bead */}
+                  {isOriginGhost && (
+                    <g className="pointer-events-none">
                       <circle
                         cx={node.x}
                         cy={node.y}
-                        r={isSnapping ? 19 : 13}
+                        r={13.5}
+                        fill={state.turn === 0 ? 'url(#guti16P0)' : 'url(#guti16P1)'}
+                        opacity={0.28}
+                      />
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={15.5}
+                        fill="none"
+                        stroke="#f4be2a"
+                        strokeWidth={1.8}
+                        strokeDasharray="4 3"
+                        opacity={0.75}
+                      />
+                    </g>
+                  )}
+
+                  {isStepTarget && piece === null && (
+                    <g className={!isSnapping ? 'target-dot-pulse' : undefined}>
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={isSnapping ? 20 : 13.5}
                         fill={
                           isSnapping
-                            ? 'rgba(34, 197, 94, 0.45)'
+                            ? 'rgba(34, 197, 94, 0.48)'
                             : 'rgba(22, 163, 74, 0.3)'
                         }
                         stroke={isSnapping ? '#4ade80' : '#15803d'}
-                        strokeWidth={isSnapping ? 3.5 : 2.5}
+                        strokeWidth={isSnapping ? 3.5 : 2.4}
+                        className="guti-target-circle"
                       />
-                      <circle cx={node.x} cy={node.y} r={4} fill="#dcfce7" />
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={isSnapping ? 4.8 : 4}
+                        fill="#dcfce7"
+                      />
                     </g>
                   )}
 
                   {isJumpTarget && piece === null && (
-                    <g>
+                    <g className={!isSnapping ? 'target-dot-pulse' : undefined}>
                       <circle
                         cx={node.x}
                         cy={node.y}
-                        r={isSnapping ? 21 : 15.5}
+                        r={isSnapping ? 22 : 16}
                         fill={
                           isSnapping
-                            ? 'rgba(250, 204, 21, 0.56)'
+                            ? 'rgba(250, 204, 21, 0.58)'
                             : 'rgba(234, 179, 8, 0.4)'
                         }
                         stroke={isSnapping ? '#fde047' : '#b45309'}
                         strokeWidth={isSnapping ? 3.8 : 3}
+                        className="guti-target-circle"
                       />
-                      <circle cx={node.x} cy={node.y} r={4.5} fill="#fef3c7" />
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={isSnapping ? 5.2 : 4.5}
+                        fill="#fef3c7"
+                      />
                     </g>
                   )}
                 </g>
@@ -555,7 +1001,7 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
             })}
 
             {/* Pieces */}
-            {GUTI16_NODES.map((node) => {
+            {displayNodes.map((node) => {
               const piece = state.board[node.idx];
               if (piece === null) return null;
               if (draggingFrom === node.idx) return null;
@@ -577,126 +1023,222 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
                   className={draggable ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'}
                 >
                   <circle cx={node.x} cy={node.y} r={22} fill="transparent" />
-                  {isCapturedMid && (
+                  <g className={draggable ? 'guti-piece-interactive' : undefined}>
+                    {isCapturedMid && (
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={19}
+                        fill="none"
+                        stroke="#ef4444"
+                        strokeWidth={3}
+                        strokeDasharray="4 2"
+                      />
+                    )}
+                    {isSelected && (
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={18.8}
+                        fill="none"
+                        stroke="#f4be2a"
+                        strokeWidth={3.4}
+                      />
+                    )}
+                    {!isSelected && ownCanJump && (
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={17.8}
+                        fill="none"
+                        stroke="#fef08a"
+                        strokeWidth={2.4}
+                        className="capture-ready-ring"
+                      />
+                    )}
+                    {isLastTo && !isSelected && (
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={16.8}
+                        fill="none"
+                        stroke={lastWasCapture ? '#fde047' : '#ffffff'}
+                        strokeWidth={lastWasCapture ? 2.2 : 1.9}
+                        opacity={0.78}
+                      />
+                    )}
+                    {/* Ground shadow */}
+                    <circle
+                      cx={node.x}
+                      cy={node.y + 2.5}
+                      r={13.6}
+                      fill="rgba(16, 8, 2, 0.36)"
+                    />
+                    {/* Bead body */}
                     <circle
                       cx={node.x}
                       cy={node.y}
-                      r={18.5}
-                      fill="none"
-                      stroke="#ef4444"
-                      strokeWidth={3}
-                      strokeDasharray="4 2"
+                      r={13.5}
+                      fill={piece === 0 ? 'url(#guti16P0)' : 'url(#guti16P1)'}
+                      stroke={piece === 0 ? pieceTheme.p0Stroke : pieceTheme.p1Stroke}
+                      strokeWidth={2}
                     />
-                  )}
-                  {isSelected && (
+                    {/* Subtle carved inner rim */}
                     <circle
                       cx={node.x}
                       cy={node.y}
-                      r={18.5}
+                      r={9.6}
                       fill="none"
-                      stroke="#f4be2a"
-                      strokeWidth={3.5}
+                      stroke={piece === 0 ? pieceTheme.p0Inner : pieceTheme.p1Inner}
+                      strokeWidth={0.9}
+                      opacity={0.62}
                     />
-                  )}
-                  {!isSelected && ownCanJump && (
+                    {/* Specular gloss */}
                     <circle
-                      cx={node.x}
-                      cy={node.y}
-                      r={17.5}
-                      fill="none"
-                      stroke="#fef08a"
-                      strokeWidth={2.2}
-                      opacity={0.9}
+                      cx={node.x - 3.6}
+                      cy={node.y - 4.1}
+                      r={2.9}
+                      fill="rgba(255,255,255,0.52)"
                     />
-                  )}
-                  {isLastTo && !isSelected && (
-                    <circle
-                      cx={node.x}
-                      cy={node.y}
-                      r={16.5}
-                      fill="none"
-                      stroke="#ffffff"
-                      strokeWidth={1.8}
-                      opacity={0.65}
-                    />
-                  )}
-                  <circle
-                    cx={node.x}
-                    cy={node.y + 2.2}
-                    r={13.5}
-                    fill="rgba(16, 8, 2, 0.34)"
-                  />
-                  <circle
-                    cx={node.x}
-                    cy={node.y}
-                    r={13.5}
-                    fill={piece === 0 ? 'url(#guti16P0)' : 'url(#guti16P1)'}
-                    stroke={piece === 0 ? pieceTheme.p0Stroke : pieceTheme.p1Stroke}
-                    strokeWidth={2}
-                  />
-                  <circle
-                    cx={node.x - 3.5}
-                    cy={node.y - 4}
-                    r={2.8}
-                    fill="rgba(255,255,255,0.48)"
-                  />
+                  </g>
                 </g>
               );
             })}
 
-            {/* Gliding bead (direct DOM GPU transform) */}
+            {/* Gliding / hopping bead (GPU Web Animations API) */}
             {glide && (
               <g
                 ref={glideBeadRef}
                 className="pointer-events-none"
                 style={{
                   willChange: 'transform',
-                  transform: `translate3d(${GUTI16_NODES[glide.from].x}px, ${GUTI16_NODES[glide.from].y}px, 0)`,
+                  transform: `translate3d(${glide.startX ?? displayNodes[glide.from].x}px, ${glide.startY ?? displayNodes[glide.from].y}px, 0)`,
                 }}
               >
-                <circle cx={0} cy={2.2} r={13.5} fill="rgba(16, 8, 2, 0.34)" />
                 <circle
+                  ref={glideShadowRef}
                   cx={0}
-                  cy={0}
-                  r={13.5}
-                  fill={glide.player === 0 ? 'url(#guti16P0)' : 'url(#guti16P1)'}
-                  stroke={glide.player === 0 ? pieceTheme.p0Stroke : pieceTheme.p1Stroke}
-                  strokeWidth={2}
+                  cy={2.8}
+                  r={13.6}
+                  fill="rgba(16, 8, 2, 0.36)"
+                  style={{ transformBox: 'fill-box', transformOrigin: 'center' }}
                 />
-                <circle cx={-3.5} cy={-4} r={2.8} fill="rgba(255,255,255,0.48)" />
+                <g
+                  ref={glideInnerRef}
+                  style={{ transformBox: 'fill-box', transformOrigin: 'center' }}
+                >
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={13.5}
+                    fill={glide.player === 0 ? 'url(#guti16P0)' : 'url(#guti16P1)'}
+                    stroke={glide.player === 0 ? pieceTheme.p0Stroke : pieceTheme.p1Stroke}
+                    strokeWidth={2}
+                  />
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={9.6}
+                    fill="none"
+                    stroke={glide.player === 0 ? pieceTheme.p0Inner : pieceTheme.p1Inner}
+                    strokeWidth={0.9}
+                    opacity={0.62}
+                  />
+                  <circle cx={-3.6} cy={-4.1} r={2.9} fill="rgba(255,255,255,0.52)" />
+                </g>
               </g>
             )}
 
-            {/* Actively dragged bead (zero React re-renders during drag!) */}
-            {draggingFrom !== null && dragRef.current && (
+            {/* Actively dragged bead (zero React re-renders per pixel) */}
+            {draggingFrom !== null && dragInitPos && (
               <g
                 ref={dragBeadRef}
                 className="pointer-events-none"
                 style={{
                   willChange: 'transform',
-                  transform: `translate3d(${dragRef.current.x}px, ${dragRef.current.y}px, 0)`,
+                  transform: `translate3d(${dragInitPos.x}px, ${dragInitPos.y}px, 0)`,
                 }}
               >
-                <circle cx={0} cy={4} r={15} fill="rgba(16, 8, 2, 0.34)" />
-                <circle cx={0} cy={0} r={19.5} fill="none" stroke="#f4be2a" strokeWidth={3} />
+                <circle cx={0} cy={7} r={15.2} fill="rgba(16, 8, 2, 0.32)" />
+                <circle cx={0} cy={0} r={20} fill="none" stroke="#f4be2a" strokeWidth={2.8} opacity={0.92} />
                 <circle
                   cx={0}
                   cy={0}
-                  r={15}
+                  r={15.2}
                   fill={state.turn === 0 ? 'url(#guti16P0)' : 'url(#guti16P1)'}
                   stroke={state.turn === 0 ? pieceTheme.p0Stroke : pieceTheme.p1Stroke}
                   strokeWidth={2}
                 />
-                <circle cx={-4} cy={-4.5} r={3.2} fill="rgba(255,255,255,0.52)" />
+                <circle
+                  cx={0}
+                  cy={0}
+                  r={10.8}
+                  fill="none"
+                  stroke={state.turn === 0 ? pieceTheme.p0Inner : pieceTheme.p1Inner}
+                  strokeWidth={1}
+                  opacity={0.62}
+                />
+                <circle cx={-4.2} cy={-4.6} r={3.3} fill="rgba(255,255,255,0.56)" />
               </g>
             )}
           </svg>
+
+          {/* Multi-capture Combo Popup */}
+          {comboEvent && comboEvent.count >= 2 && (
+            <div
+              key={`combo-${comboEvent.id}`}
+              className="pointer-events-none absolute left-1/2 top-1/2 z-20 combo-pop flex flex-col items-center"
+              aria-live="polite"
+            >
+              <div className="px-4 py-1.5 rounded-2xl bg-gradient-to-b from-[#3d1e0d]/95 to-[#1c0d07]/95 border-2 border-[#facc15] shadow-[0_12px_32px_rgba(0,0,0,0.65),0_0_24px_rgba(250,204,21,0.45)] flex items-center gap-1.5 whitespace-nowrap">
+                <span className="font-f4t text-2xl sm:text-3xl font-black text-[#fde047] drop-shadow-[0_2px_4px_rgba(0,0,0,0.75)] tabular-nums">
+                  ×{comboEvent.count}
+                </span>
+                <span className="font-f4t text-sm sm:text-base font-extrabold tracking-wider text-[#fff7d6] uppercase">
+                  {comboLabel}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Floating Emoji Reactions */}
+          {reactions.length > 0 && (
+            <div
+              className="pointer-events-none absolute inset-0 z-20 overflow-hidden"
+              aria-hidden="true"
+            >
+              {reactions.map((r) => (
+                <div
+                  key={r.id}
+                  className="reaction-float absolute bottom-[22%] flex flex-col items-center gap-0.5"
+                  style={
+                    {
+                      left: `${r.xPercent}%`,
+                      '--rx': `${r.driftX}px`,
+                    } as React.CSSProperties
+                  }
+                >
+                  <span className="text-[30px] sm:text-[34px] leading-none drop-shadow-[0_6px_12px_rgba(0,0,0,0.6)]">
+                    {r.emoji}
+                  </span>
+                  {r.label && (
+                    <span className="font-f4t text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#1a100c]/88 border border-[#d99b38]/55 text-[#f8efe2] whitespace-nowrap">
+                      {r.label}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Bottom tray: Seat 2 beads captured by Seat 1 */}
+      {/* Bottom tray: fixed height so board never jumps on capture */}
       <div className="compact-hide-landscape shrink-0">
-        <CapturedTray count={state.captured[0]} beadClass={pieceTheme.trayP1Class} />
+        <CapturedTray
+          count={isFlipped ? state.captured[1] : state.captured[0]}
+          beadClass={isFlipped ? pieceTheme.trayP0Class : pieceTheme.trayP1Class}
+        />
       </div>
 
       <div className="flex flex-wrap items-center justify-center gap-2 px-2">
@@ -704,12 +1246,12 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
           <button
             type="button"
             onClick={onEndChain}
-            className="font-f4t min-h-[40px] px-4 py-1.5 rounded-lg bg-[#e8b838] text-[#161512] font-bold text-xs sm:text-sm hover:brightness-105 active:translate-y-px transition whitespace-nowrap cursor-pointer"
+            className="font-f4t min-h-[40px] px-4 py-1.5 rounded-lg bg-[#d99b38] text-[#1b1109] font-bold text-xs sm:text-sm hover:brightness-105 active:translate-y-px transition whitespace-nowrap cursor-pointer"
           >
             End Chain Turn
           </button>
         )}
-        <p className="font-f4t text-xs text-[#cfe0d7] text-center compact-hide-landscape">
+        <p className="font-f4t text-xs text-[#ccb59c] text-center compact-hide-landscape">
           {hintText}
         </p>
       </div>

@@ -37,13 +37,13 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[440px] max-h-[86dvh] rounded-2xl bg-[#11352c] border border-[#2a6756] shadow-[0_24px_60px_rgba(0,0,0,0.62)] flex flex-col overflow-hidden modal-card-in"
+        className="w-full max-w-[440px] max-h-[86dvh] rounded-2xl bg-[#261812] border border-[#6e4c34] shadow-[0_24px_60px_rgba(0,0,0,0.62)] flex flex-col overflow-hidden modal-card-in"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[#205245] shrink-0">
+        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[#4f3529] shrink-0">
           <div className="flex items-center gap-2">
-            <h2 className="font-f4t text-base font-bold text-[#f4f1e8]">
+            <h2 className="font-f4t text-base font-bold text-[#f8efe2]">
               {IS_SINGLE_GAME
                 ? lockedTab === 'carrom'
                   ? 'Carrom Board Style'
@@ -55,7 +55,7 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close styles"
-            className="w-8 h-8 rounded-lg bg-[#17463a] text-[#d6e4dc] hover:text-[#f4f1e8] hover:bg-[#1f594a] flex items-center justify-center cursor-pointer"
+            className="w-8 h-8 rounded-lg bg-[#322018] text-[#ccb59c] hover:text-[#f8efe2] hover:bg-[#3f281f] flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -109,8 +109,8 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
                         onClick={() => onChange({ gutiBoard: t.id })}
                         className={`relative rounded-xl p-2 border text-left transition cursor-pointer flex flex-col gap-1.5 ${
                           active
-                            ? 'bg-[#194d3f] border-[#e8b838]'
-                            : 'bg-[#0b2720] border-[#1f4f42] hover:border-[#327664]'
+                            ? 'bg-[#3d281f] border-[#d99b38]'
+                            : 'bg-[#1c110d] border-[#4f3529] hover:border-[#8a6244]'
                         }`}
                       >
                         <div
@@ -161,11 +161,11 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
                         onClick={() => onChange({ gutiPieces: t.id })}
                         className={`relative rounded-xl p-2 border text-left transition cursor-pointer flex flex-col gap-1.5 ${
                           active
-                            ? 'bg-[#194d3f] border-[#e8b838]'
-                            : 'bg-[#0b2720] border-[#1f4f42] hover:border-[#327664]'
+                            ? 'bg-[#3d281f] border-[#d99b38]'
+                            : 'bg-[#1c110d] border-[#4f3529] hover:border-[#8a6244]'
                         }`}
                       >
-                        <div className="w-full h-11 rounded-lg bg-[#09201a] flex items-center justify-center gap-2 relative">
+                        <div className="w-full h-11 rounded-lg bg-[#170f0b] flex items-center justify-center gap-2 relative">
                           <span
                             className="w-6 h-6 rounded-full border-2 shadow"
                             style={{
@@ -211,8 +211,8 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
                         onClick={() => onChange({ carromBoard: t.id })}
                         className={`relative rounded-xl p-2 border text-left transition cursor-pointer flex flex-col gap-1.5 ${
                           active
-                            ? 'bg-[#194d3f] border-[#e8b838]'
-                            : 'bg-[#0b2720] border-[#1f4f42] hover:border-[#327664]'
+                            ? 'bg-[#3d281f] border-[#d99b38]'
+                            : 'bg-[#1c110d] border-[#4f3529] hover:border-[#8a6244]'
                         }`}
                       >
                         <div
@@ -270,11 +270,11 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
                         onClick={() => onChange({ carromCoins: t.id })}
                         className={`relative rounded-xl p-2 border text-left transition cursor-pointer flex flex-col gap-1.5 ${
                           active
-                            ? 'bg-[#194d3f] border-[#e8b838]'
-                            : 'bg-[#0b2720] border-[#1f4f42] hover:border-[#327664]'
+                            ? 'bg-[#3d281f] border-[#d99b38]'
+                            : 'bg-[#1c110d] border-[#4f3529] hover:border-[#8a6244]'
                         }`}
                       >
-                        <div className="w-full h-11 rounded-lg bg-[#09201a] flex items-center justify-center gap-1.5 relative">
+                        <div className="w-full h-11 rounded-lg bg-[#170f0b] flex items-center justify-center gap-1.5 relative">
                           <span
                             className="w-5 h-5 rounded-full border"
                             style={{

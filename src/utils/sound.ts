@@ -287,6 +287,96 @@ class SoundEngine {
       osc.stop(t + 0.44);
     });
   }
+
+  /** Escalating multi-capture combo sound scaled by chain count (x2, x3, x4+) */
+  public playCombo(comboCount: number) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const level = Math.max(2, Math.min(6, comboCount));
+    const now = ctx.currentTime;
+    const baseFreq = 392 * Math.pow(1.12, level - 2);
+
+    this.playWoodTransient(ctx, now, 1300 + level * 140, 4.8, 0.036, 0.16);
+    const notes = level >= 4 ? [1, 1.25, 1.5, 2] : level === 3 ? [1, 1.25, 1.5] : [1, 1.33];
+    notes.forEach((ratio, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + idx * 0.052;
+      osc.frequency.setValueAtTime(baseFreq * ratio, t);
+      gain.gain.setValueAtTime(0.13, t);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.3);
+    });
+  }
+
+  /** Soft playful pop when a reaction emoji floats up */
+  public playReaction() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(420, now);
+    osc.frequency.exponentialRampToValueAtTime(740, now + 0.07);
+    gain.gain.setValueAtTime(0.06, now);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.09);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  /** Gentle crystalline chime when highlighting a smart move hint */
+  public playHint() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    [659.25, 987.77].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      const t = now + idx * 0.06;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.08, t);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.26);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.28);
+    });
+  }
+
+  /** Warm neutral chime when a draw offer arrives */
+  public playDrawOffer() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    [440, 554.37].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + idx * 0.09;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.09, t);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.26);
+    });
+  }
+
+  /** Subtle wood tick for low turn countdown (<= 5s) */
+  public playTickWarning() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.playWoodTransient(ctx, ctx.currentTime, 1650, 7.5, 0.02, 0.075);
+  }
 }
 
 export const sound = new SoundEngine();

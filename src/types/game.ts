@@ -64,7 +64,7 @@ export interface Guti16State {
   moveCount: number;
   quietMoves: number; // moves without capture for draw safeguard
   winner: PlayerSlot | 'draw' | null;
-  winReason: 'captured_all' | 'no_moves' | 'draw' | null;
+  winReason: 'captured_all' | 'no_moves' | 'draw' | 'mutual_draw' | null;
   lastMove: {
     from: number;
     to: number;
@@ -124,10 +124,50 @@ export interface BannerNotice {
   tone?: 'gold' | 'emerald' | 'crimson' | 'neutral';
 }
 
+export interface ReactionBubble {
+  id: number;
+  emoji: string;
+  fromSlot: PlayerSlot | null;
+  /** Horizontal anchor percentage (18..82) so consecutive reactions don't overlap. */
+  xPercent: number;
+  /** Subtle horizontal sway in px. */
+  driftX: number;
+  label?: string;
+}
+
+export interface ComboEvent {
+  id: number;
+  count: number;
+}
+
+export interface MatchRecord {
+  id: string;
+  gameId: GameId;
+  outcome: 'win' | 'loss' | 'draw';
+  mode: PlayMode;
+  opponentLabel: string;
+  myCaptures: number;
+  oppCaptures: number;
+  reason?: string;
+  timestamp: number;
+}
+
+export interface GameStats {
+  total: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  currentStreak: number;
+  bestStreak: number;
+  bestCombo: number;
+  history: MatchRecord[];
+}
+
 // ─── Free4Talk Room Messages ────────────────────────────────────────────────
 export type F4TMessagePayload =
   | { type: 'REQ_SYNC' }
   | { type: 'REQ_JOIN' }
+  | { type: 'REQ_WATCH' }
   | { type: 'REQ_LEAVE' }
   | { type: 'REQ_STAND' }
   | { type: 'REQ_SIT'; slot: PlayerSlot }
@@ -137,6 +177,11 @@ export type F4TMessagePayload =
   | { type: 'REQ_CARROM_STRIKER'; xNorm: number }
   | { type: 'REQ_CARROM_SHOT'; sx: number; sy: number; vx: number; vy: number }
   | { type: 'REQ_REMATCH' }
+  | { type: 'REQ_DRAW_OFFER' }
+  | { type: 'DRAW_OFFERED'; fromSlot: PlayerSlot }
+  | { type: 'REQ_DRAW_RESPONSE'; accept: boolean }
+  | { type: 'DRAW_DECLINED'; bySlot: PlayerSlot }
+  | { type: 'REACTION'; emoji: string; fromSlot: PlayerSlot | null }
   | { type: 'LOBBY_SYNC'; lobby: LobbyState }
   | { type: 'STATE_SYNC'; gameId: GameId; state: Guti3State | Guti16State | CarromState; seq: number }
   | { type: 'CARROM_STRIKER_PREVIEW'; xNorm: number; turn: PlayerSlot }

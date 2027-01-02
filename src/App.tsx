@@ -6,13 +6,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  BarChart3,
   BookOpen,
-  Bot,
   Clock,
+  Handshake,
+  Lightbulb,
   Palette,
   RotateCcw,
+  Smile,
   Undo2,
-  Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -22,20 +24,29 @@ import {
   type BannerNotice,
   type BotDifficulty,
   type CarromState,
+  type ComboEvent,
   type F4TMessagePayload,
   type GameId,
+  type GameStats,
+  type Guti16Cell,
   type Guti16State,
   type Guti3State,
   type LobbyState,
   type PlayMode,
   type PlayerSlot,
+  type ReactionBubble,
   type RoomSettings,
   type SeatInfo,
 } from './types/game';
-import { F4TAvatar, F4TName } from './components/F4TIdentity';
+import { AvatarTimerRing } from './components/AvatarTimerRing';
+import { DevTestDock } from './components/DevTestDock';
+import { DrawOfferModal } from './components/DrawOfferModal';
+import { F4TName } from './components/F4TIdentity';
 import { LobbyPanel } from './components/LobbyPanel';
+import { MatchEntryCard, type EntryCardMode } from './components/MatchEntryCard';
 import { ResultModal } from './components/ResultModal';
 import { RulesModal } from './components/RulesModal';
+import { StatsModal } from './components/StatsModal';
 import { ThemePickerModal } from './components/ThemePickerModal';
 import {
   applyGuti3Move,
@@ -62,6 +73,12 @@ import { CarromBoard } from './games/carrom/CarromBoard';
 import { sound } from './utils/sound';
 import { haptic } from './utils/haptics';
 import {
+  clearStats,
+  loadStats,
+  recordBestCombo,
+  recordMatchResult,
+} from './utils/stats';
+import {
   CURRENT_VARIANT,
   DEFAULT_GAME_ID,
   IS_SINGLE_GAME,
@@ -71,6 +88,38 @@ import {
   saveThemePrefs,
   type ThemePreferences,
 } from './config/themes';
+import { CARVED_TEAK_THEME } from './config/uiTemplates';
+
+const QUICK_REACTIONS = ['👏', '🔥', '😮', '😂', '🤝', '🎯'];
+
+function createChainJumpDemoState(): Guti16State {
+  const board: Guti16Cell[] = Array(37).fill(null);
+  // Player 0 bead ready to jump 3 opponent beads in a single chain:
+  // 26 (6,0) -> over 21 (5,0) -> 16 (4,0) -> over 17 (4,1) -> 18 (4,2) -> over 14 (3,3) -> 10 (2,4)
+  board[26] = 0;
+  board[34] = 0;
+  board[36] = 0;
+  board[32] = 0;
+  board[21] = 1;
+  board[17] = 1;
+  board[14] = 1;
+  board[0] = 1;
+  board[2] = 1;
+
+  return {
+    board,
+    turn: 0,
+    counts: [4, 5],
+    captured: [11, 12],
+    forcedCapture: false,
+    chainPiece: null,
+    moveCount: 23,
+    quietMoves: 0,
+    winner: null,
+    winReason: null,
+    lastMove: null,
+  };
+}
 
 const KICK_COOLDOWN_MS = 30_000;
 const TURN_TIMER_SEC = 30;
@@ -156,6 +205,20 @@ export default function App() {
   const [showResultModal, setShowResultModal] = useState<boolean>(false);
   const [themeOpen, setThemeOpen] = useState<boolean>(false);
   const [themePrefs, setThemePrefs] = useState<ThemePreferences>(() => loadThemePrefs());
+  const [statsOpen, setStatsOpen] = useState<boolean>(false);
+  const [stats, setStats] = useState<GameStats>(() => loadStats());
+  const [reactions, setReactions] = useState<ReactionBubble[]>([]);
+  const [reactionTrayOpen, setReactionTrayOpen] = useState<boolean>(false);
+  const [comboEvent, setComboEvent] = useState<ComboEvent | null>(null);
+  const [hintMove, setHintMove] = useState<{ from: number; to: number } | null>(null);
+  const [drawModal, setDrawModal] = useState<{
+    mode: 'incoming' | 'confirm-self';
+    fromSlot: PlayerSlot | null;
+  } | null>(null);
+  const [drawOfferPending, setDrawOfferPending] = useState<boolean>(false);
+  const [previewResult, setPreviewResult] = useState<PlayerSlot | 'draw' | null>(null);
+
+  const activeTemplate = CARVED_TEAK_THEME;
 
   const handleThemeChange = useCallback((patch: Partial<ThemePreferences>) => {
     setThemePrefs((prev) => {
@@ -201,6 +264,16 @@ export default function App() {
   const botTimerRef = useRef<number | null>(null);
   const bannerTimerRef = useRef<number | null>(null);
   const lastBroadcastPreviewRef = useRef<number>(0);
+  const comboTrackRef = useRef<{ player: PlayerSlot | null; count: number }>({
+    player: null,
+    count: 0,
+  });
+  const comboIdRef = useRef<number>(1);
+  const comboTimerRef = useRef<number | null>(null);
+  const reactionIdRef = useRef<number>(1);
+  const lastReactionAtRef = useRef<number>(0);
+  const hintTimerRef = useRef<number | null>(null);
+  const skipNextStatsRef = useRef<boolean>(false);
 
   lobbyRef.current = lobby;
   guti3Ref.current = guti3State;
@@ -217,6 +290,49 @@ export default function App() {
     bannerTimerRef.current = window.setTimeout(() => {
       setBanner((prev) => (prev?.id === id ? null : prev));
     }, 2250);
+  }, []);
+
+  const triggerCombo = useCallback(
+    (count: number, recordForMe = false) => {
+      if (count < 2) return;
+      const id = comboIdRef.current++;
+      setComboEvent({ id, count });
+      sound.playCombo(count);
+      haptic([18, 26, 22]);
+      if (comboTimerRef.current !== null) {
+        window.clearTimeout(comboTimerRef.current);
+      }
+      comboTimerRef.current = window.setTimeout(() => {
+        setComboEvent((prev) => (prev?.id === id ? null : prev));
+      }, 1400);
+      if (recordForMe) {
+        setStats((prev) => recordBestCombo(prev, count));
+      }
+    },
+    []
+  );
+
+  const spawnReaction = useCallback(
+    (emoji: string, fromSlot: PlayerSlot | null, label?: string) => {
+      const id = reactionIdRef.current++;
+      const xPercent = 22 + Math.random() * 56;
+      const driftX = Math.round((Math.random() - 0.5) * 34);
+      const bubble: ReactionBubble = { id, emoji, fromSlot, xPercent, driftX, label };
+      setReactions((prev) => [...prev.slice(-5), bubble]);
+      sound.playReaction();
+      window.setTimeout(() => {
+        setReactions((prev) => prev.filter((r) => r.id !== id));
+      }, 2050);
+    },
+    []
+  );
+
+  const clearHint = useCallback(() => {
+    if (hintTimerRef.current !== null) {
+      window.clearTimeout(hintTimerRef.current);
+      hintTimerRef.current = null;
+    }
+    setHintMove(null);
   }, []);
 
   // Tick timer only while kick cooldown is active
@@ -278,6 +394,13 @@ export default function App() {
       guti16HistoryRef.current = [];
       setUndoCount(0);
       setTurnSecondsLeft(TURN_TIMER_SEC);
+      comboTrackRef.current = { player: null, count: 0 };
+      setComboEvent(null);
+      setHintMove(null);
+      setDrawModal(null);
+      setDrawOfferPending(false);
+      setPreviewResult(null);
+      setReactionTrayOpen(false);
       if (gameId === 'guti3') {
         const s = createGuti3State(settings.guti3Variant);
         guti3Ref.current = s;
@@ -395,19 +518,46 @@ export default function App() {
       }
       guti16Ref.current = next;
       setGuti16State(next);
+      clearHint();
       broadcastGameState('guti16', next);
 
-      if (next.winner !== null) {
-        sound.playWin();
-        haptic([20, 30, 20]);
-      } else if (next.lastMove?.captured !== null) {
-        sound.playCapture();
+      const mover = current.turn;
+      if (next.lastMove?.captured !== null) {
+        if (comboTrackRef.current.player === mover) {
+          comboTrackRef.current.count += 1;
+        } else {
+          comboTrackRef.current = { player: mover, count: 1 };
+        }
+        const comboCount = comboTrackRef.current.count;
+        const myCurrentSeat =
+          playModeRef.current === 'local'
+            ? mover
+            : lobbyRef.current.seats.find(
+                (s) => s.kind === 'human' && s.userId === (f4tSdk.me?.id ?? 'local-player')
+              )?.slot ?? null;
+        if (next.winner !== null) {
+          if (comboCount >= 2) {
+            triggerCombo(comboCount, myCurrentSeat === mover);
+          }
+          sound.playWin();
+          haptic([20, 30, 20]);
+        } else if (comboCount >= 2) {
+          triggerCombo(comboCount, myCurrentSeat === mover);
+        } else {
+          sound.playCapture();
+        }
       } else {
-        sound.playMove();
+        comboTrackRef.current = { player: null, count: 0 };
+        if (next.winner !== null) {
+          sound.playWin();
+          haptic([20, 30, 20]);
+        } else {
+          sound.playMove();
+        }
       }
       return true;
     },
-    [broadcastGameState]
+    [broadcastGameState, clearHint, triggerCombo]
   );
 
   const commitGuti16EndChain = useCallback(
@@ -421,14 +571,36 @@ export default function App() {
         guti16HistoryRef.current = [...guti16HistoryRef.current, current];
         setUndoCount(guti16HistoryRef.current.length);
       }
+      comboTrackRef.current = { player: null, count: 0 };
+      clearHint();
       guti16Ref.current = next;
       setGuti16State(next);
       broadcastGameState('guti16', next);
       sound.playMove();
       return true;
     },
-    [broadcastGameState]
+    [broadcastGameState, clearHint]
   );
+
+  const commitGuti16MutualDraw = useCallback(() => {
+    const cur = guti16Ref.current;
+    if (cur.winner !== null) return;
+    const drawn: Guti16State = {
+      ...cur,
+      chainPiece: null,
+      winner: 'draw',
+      winReason: 'mutual_draw',
+    };
+    comboTrackRef.current = { player: null, count: 0 };
+    clearHint();
+    setDrawModal(null);
+    setDrawOfferPending(false);
+    guti16Ref.current = drawn;
+    setGuti16State(drawn);
+    broadcastGameState('guti16', drawn);
+    showBanner({ text: 'Match ended in a mutual draw', tone: 'gold' });
+    sound.playDrawOffer();
+  }, [broadcastGameState, clearHint, showBanner]);
 
   // Authoritative Carrom shot trigger
   const launchCarromShot = useCallback(
@@ -535,8 +707,68 @@ export default function App() {
             );
             return;
           }
+
+          // Auto-seat & auto-start when both seats fill in a waiting 2-player lobby
+          const bothFilled =
+            next.seats[0].kind !== 'empty' && next.seats[1].kind !== 'empty';
+          const isPlayerJoining = next.seats.some(
+            (s) => s.kind === 'human' && s.userId === fromId
+          );
+
+          if (curLobby.screen === 'LOBBY' && bothFilled && isPlayerJoining) {
+            const fresh = initializeGameState(next.gameId, next.settings);
+            const startedLobby: LobbyState = {
+              ...next,
+              screen: 'PLAYING',
+              matchNumber: next.matchNumber + 1,
+            };
+            commitLobby(startedLobby);
+            broadcastGameState(startedLobby.gameId, fresh);
+            showBanner({ userId: fromId, suffix: 'joined — match started!', tone: 'emerald' });
+            return;
+          }
+
           commitLobby(next);
-          showBanner({ userId: fromId, suffix: 'joined the room', tone: 'emerald' });
+          showBanner({
+            userId: fromId,
+            suffix: isPlayerJoining ? 'joined the match' : 'is watching',
+            tone: 'emerald',
+          });
+          if (next.screen === 'PLAYING') {
+            seqRef.current += 1;
+            const gs =
+              next.gameId === 'guti3'
+                ? guti3Ref.current
+                : next.gameId === 'guti16'
+                ? guti16Ref.current
+                : carromRef.current;
+            f4tSdk.sendTo(
+              fromId,
+              { type: 'STATE_SYNC', gameId: next.gameId, state: gs, seq: seqRef.current },
+              'TCP'
+            );
+          }
+          return;
+        }
+
+        if (payload.type === 'REQ_WATCH') {
+          const now = Date.now();
+          const kickedUntil = curLobby.kickedUntil[fromId] ?? 0;
+          if (kickedUntil > now) {
+            f4tSdk.sendTo(
+              fromId,
+              { type: 'KICKED', targetId: fromId, until: kickedUntil },
+              'TCP'
+            );
+            return;
+          }
+          const cleared = removeUserFromLobby(curLobby, fromId);
+          const spectators = cleared.spectatorIds.includes(fromId)
+            ? cleared.spectatorIds
+            : [...cleared.spectatorIds, fromId];
+          const next: LobbyState = { ...cleared, spectatorIds: spectators };
+          commitLobby(next);
+          showBanner({ userId: fromId, suffix: 'is watching', tone: 'neutral' });
           if (next.screen === 'PLAYING') {
             seqRef.current += 1;
             const gs =
@@ -639,6 +871,35 @@ export default function App() {
           broadcastGameState(curLobby.gameId, fresh);
           return;
         }
+        if (payload.type === 'REQ_DRAW_OFFER' && curLobby.gameId === 'guti16') {
+          if (guti16Ref.current.winner !== null) return;
+          setDrawModal({ mode: 'incoming', fromSlot: senderSeat.slot });
+          sound.playDrawOffer();
+          return;
+        }
+        if (payload.type === 'REQ_DRAW_RESPONSE' && curLobby.gameId === 'guti16') {
+          setDrawOfferPending(false);
+          if (payload.accept) {
+            commitGuti16MutualDraw();
+          } else {
+            showBanner({ text: 'Draw offer declined', tone: 'neutral' });
+          }
+          return;
+        }
+        if (payload.type === 'REACTION') {
+          spawnReaction(payload.emoji, senderSeat.slot);
+          // Re-broadcast to everyone else in the room (e.g. spectators)
+          for (const p of f4tSdk.participants) {
+            if (p.id !== f4tSdk.me?.id && p.id !== fromId) {
+              f4tSdk.sendTo(
+                p.id,
+                { type: 'REACTION', emoji: payload.emoji, fromSlot: senderSeat.slot },
+                'UDP'
+              );
+            }
+          }
+          return;
+        }
         return;
       }
 
@@ -711,19 +972,61 @@ export default function App() {
           } else sound.playMove();
         } else if (payload.gameId === 'guti16') {
           const s = payload.state as Guti16State;
+          const prevMover = s.lastMove?.player ?? null;
           guti16Ref.current = s;
           setGuti16State(s);
+          clearHint();
+          if (s.lastMove?.captured !== null && prevMover !== null) {
+            if (comboTrackRef.current.player === prevMover) {
+              comboTrackRef.current.count += 1;
+            } else {
+              comboTrackRef.current = { player: prevMover, count: 1 };
+            }
+            const myCurSlot =
+              lobbyRef.current.seats.find((seat) => seat.kind === 'human' && seat.userId === myUserId)
+                ?.slot ?? null;
+            if (comboTrackRef.current.count >= 2) {
+              triggerCombo(comboTrackRef.current.count, myCurSlot === prevMover);
+            } else if (s.winner === null) {
+              sound.playCapture();
+            }
+          } else {
+            comboTrackRef.current = { player: null, count: 0 };
+            if (s.winner === null) sound.playMove();
+          }
           if (s.winner !== null) {
-            sound.playWin();
-            haptic([20, 30, 20]);
-          } else if (s.lastMove?.captured !== null) sound.playCapture();
-          else sound.playMove();
+            setDrawModal(null);
+            setDrawOfferPending(false);
+            if (s.winner === 'draw') {
+              sound.playDrawOffer();
+            } else {
+              sound.playWin();
+              haptic([20, 30, 20]);
+            }
+          }
         } else {
           const s = payload.state as CarromState;
           carromRef.current = s;
           setCarromState(s);
           setCarromPendingShot(null);
         }
+        return;
+      }
+
+      if (payload.type === 'REACTION') {
+        spawnReaction(payload.emoji, payload.fromSlot);
+        return;
+      }
+
+      if (payload.type === 'DRAW_OFFERED') {
+        setDrawModal({ mode: 'incoming', fromSlot: payload.fromSlot });
+        sound.playDrawOffer();
+        return;
+      }
+
+      if (payload.type === 'DRAW_DECLINED') {
+        setDrawOfferPending(false);
+        showBanner({ text: 'Draw offer declined', tone: 'neutral' });
         return;
       }
 
@@ -767,8 +1070,10 @@ export default function App() {
     [
       addUserToLobby,
       broadcastGameState,
+      clearHint,
       commitGuti16EndChain,
       commitGuti16Move,
+      commitGuti16MutualDraw,
       commitGuti3Move,
       commitLobby,
       initializeGameState,
@@ -776,6 +1081,8 @@ export default function App() {
       launchCarromShot,
       removeUserFromLobby,
       showBanner,
+      spawnReaction,
+      triggerCombo,
     ]
   );
 
@@ -867,6 +1174,8 @@ export default function App() {
     return () => {
       if (botTimerRef.current !== null) window.clearTimeout(botTimerRef.current);
       if (bannerTimerRef.current !== null) window.clearTimeout(bannerTimerRef.current);
+      if (comboTimerRef.current !== null) window.clearTimeout(comboTimerRef.current);
+      if (hintTimerRef.current !== null) window.clearTimeout(hintTimerRef.current);
     };
   }, []);
 
@@ -985,20 +1294,99 @@ export default function App() {
     }
     const timer = window.setTimeout(() => {
       setShowResultModal(true);
-    }, 1150);
+    }, activeMatchWinner === 'draw' ? 420 : 1150);
     return () => window.clearTimeout(timer);
   }, [effectiveScreen, activeMatchWinner, lobby.matchNumber, activeGameId]);
 
   useEffect(() => {
-    if (effectiveScreen !== 'PLAYING') return;
-    if (activeMatchWinner !== 0 && activeMatchWinner !== 1) return;
+    if (effectiveScreen !== 'PLAYING' || activeMatchWinner === null) return;
     const key = `${lobby.matchNumber}:${activeGameId}`;
     if (lastScoredMatchRef.current === key) return;
     lastScoredMatchRef.current = key;
-    setSeriesWins((prev) =>
-      activeMatchWinner === 0 ? [prev[0] + 1, prev[1]] : [prev[0], prev[1] + 1]
-    );
-  }, [effectiveScreen, activeMatchWinner, lobby.matchNumber, activeGameId]);
+
+    if (activeMatchWinner === 0 || activeMatchWinner === 1) {
+      setSeriesWins((prev) =>
+        activeMatchWinner === 0 ? [prev[0] + 1, prev[1]] : [prev[0], prev[1] + 1]
+      );
+    }
+
+    if (skipNextStatsRef.current) {
+      skipNextStatsRef.current = false;
+      return;
+    }
+
+    // Record local stats & win streak for human players
+    if (mySlot !== null || playMode === 'local') {
+      const refSlot: PlayerSlot = mySlot ?? 0;
+      const oppSlot: PlayerSlot = refSlot === 0 ? 1 : 0;
+      const outcome: 'win' | 'loss' | 'draw' =
+        activeMatchWinner === 'draw'
+          ? 'draw'
+          : activeMatchWinner === refSlot
+          ? 'win'
+          : 'loss';
+      const oppSeat = lobby.seats[oppSlot];
+      const oppLabel =
+        oppSeat.kind === 'bot'
+          ? `Bot (${oppSeat.botDifficulty ?? lobby.settings.botDifficulty})`
+          : playMode === 'local'
+          ? oppSlot === 0
+            ? 'Seat 1'
+            : 'Seat 2'
+          : 'Opponent';
+      const myCaps =
+        activeGameId === 'guti16'
+          ? guti16State.captured[refSlot]
+          : activeGameId === 'carrom'
+          ? refSlot === 0
+            ? carromState.pocketedWhite
+            : carromState.pocketedBlack
+          : 0;
+      const oppCaps =
+        activeGameId === 'guti16'
+          ? guti16State.captured[oppSlot]
+          : activeGameId === 'carrom'
+          ? oppSlot === 0
+            ? carromState.pocketedWhite
+            : carromState.pocketedBlack
+          : 0;
+      const reason =
+        activeGameId === 'guti16'
+          ? guti16State.winReason === 'mutual_draw'
+            ? 'Mutual Draw'
+            : guti16State.winReason === 'captured_all'
+            ? 'All 16 Captured'
+            : guti16State.winReason === 'no_moves'
+            ? 'No Legal Moves'
+            : undefined
+          : undefined;
+
+      setStats((prev) =>
+        recordMatchResult(prev, {
+          gameId: activeGameId,
+          outcome,
+          mode: playMode,
+          opponentLabel: oppLabel,
+          myCaptures: myCaps,
+          oppCaptures: oppCaps,
+          reason,
+        })
+      );
+    }
+  }, [
+    effectiveScreen,
+    activeMatchWinner,
+    lobby.matchNumber,
+    lobby.seats,
+    lobby.settings.botDifficulty,
+    activeGameId,
+    mySlot,
+    playMode,
+    guti16State.captured,
+    guti16State.winReason,
+    carromState.pocketedWhite,
+    carromState.pocketedBlack,
+  ]);
 
   const turnKey =
     activeGameId === 'guti3'
@@ -1025,6 +1413,13 @@ export default function App() {
     }, 1000);
     return () => window.clearInterval(interval);
   }, [turnTimerRunning, turnKey]);
+
+  // Subtle low-timer tick warning for urgency
+  useEffect(() => {
+    if (turnTimerRunning && turnSecondsLeft > 0 && turnSecondsLeft <= 5) {
+      sound.playTickWarning();
+    }
+  }, [turnTimerRunning, turnSecondsLeft]);
 
   useEffect(() => {
     if (!turnTimerRunning || !isHost || turnSecondsLeft > 0) return;
@@ -1225,6 +1620,13 @@ export default function App() {
     const ownerId = lobby.ownerId ?? f4tSdk.getOwnerId();
     if (!ownerId || !inFree4Talk) return;
     f4tSdk.sendTo(ownerId, { type: 'REQ_JOIN' }, 'TCP');
+  };
+
+  const handleGuestWatchMatch = () => {
+    if (activeKickRemainingSec > 0) return;
+    const ownerId = lobby.ownerId ?? f4tSdk.getOwnerId();
+    if (!ownerId || !inFree4Talk) return;
+    f4tSdk.sendTo(ownerId, { type: 'REQ_WATCH' }, 'TCP');
   };
 
   const handleLeaveRoom = () => {
@@ -1467,6 +1869,175 @@ export default function App() {
     [showBanner]
   );
 
+  // ── New feature handlers (Hint, Reaction, Draw Offer, Test Lab) ──
+  const handleShowHint = () => {
+    if (activeGameId !== 'guti16' || !canInteractBoard || guti16Ref.current.winner !== null) {
+      showBanner({ text: 'Hint works on your turn in 16 Guti', tone: 'neutral' });
+      return;
+    }
+    const suggestion = chooseGuti16BotMove(guti16Ref.current, 'hard');
+    if (!suggestion) return;
+    if ('endChain' in suggestion) {
+      showBanner({ text: 'No more jumps — tap End Chain Turn', tone: 'gold' });
+      return;
+    }
+    if (hintTimerRef.current !== null) window.clearTimeout(hintTimerRef.current);
+    setHintMove({ from: suggestion.from, to: suggestion.to });
+    sound.playHint();
+    hintTimerRef.current = window.setTimeout(() => {
+      setHintMove(null);
+      hintTimerRef.current = null;
+    }, 4500);
+  };
+
+  const handleSendReaction = (emoji: string) => {
+    const now = Date.now();
+    if (now - lastReactionAtRef.current < 450) return;
+    lastReactionAtRef.current = now;
+    setReactionTrayOpen(false);
+    spawnReaction(emoji, mySlot);
+    if (playMode === 'friends' && inFree4Talk) {
+      if (!isRoomOwner) {
+        const ownerId = lobby.ownerId ?? f4tSdk.getOwnerId();
+        if (ownerId) {
+          f4tSdk.sendTo(ownerId, { type: 'REACTION', emoji, fromSlot: mySlot }, 'UDP');
+        }
+      } else {
+        f4tSdk.broadcast({ type: 'REACTION', emoji, fromSlot: mySlot }, 'UDP');
+      }
+    }
+  };
+
+  const handleOfferDraw = () => {
+    if (activeGameId !== 'guti16' || guti16Ref.current.winner !== null) return;
+    if (playMode !== 'friends') {
+      setDrawModal({ mode: 'confirm-self', fromSlot: mySlot ?? 0 });
+      sound.playDrawOffer();
+      return;
+    }
+    if (!inFree4Talk) {
+      setDrawModal({ mode: 'confirm-self', fromSlot: mySlot ?? 0 });
+      return;
+    }
+    if (!isRoomOwner) {
+      const ownerId = lobby.ownerId ?? f4tSdk.getOwnerId();
+      if (ownerId) {
+        f4tSdk.sendTo(ownerId, { type: 'REQ_DRAW_OFFER' }, 'TCP');
+        setDrawOfferPending(true);
+        showBanner({ text: 'Draw offer sent to opponent', tone: 'gold' });
+      }
+      return;
+    }
+    f4tSdk.broadcast({ type: 'DRAW_OFFERED', fromSlot: mySlot ?? 0 }, 'TCP');
+    setDrawOfferPending(true);
+    showBanner({ text: 'Draw offer sent to opponent', tone: 'gold' });
+  };
+
+  const handleAcceptDraw = () => {
+    if (!drawModal) return;
+    if (drawModal.mode === 'confirm-self') {
+      commitGuti16MutualDraw();
+      return;
+    }
+    if (playMode === 'friends' && inFree4Talk && !isRoomOwner) {
+      const ownerId = lobby.ownerId ?? f4tSdk.getOwnerId();
+      if (ownerId) f4tSdk.sendTo(ownerId, { type: 'REQ_DRAW_RESPONSE', accept: true }, 'TCP');
+      setDrawModal(null);
+      return;
+    }
+    commitGuti16MutualDraw();
+  };
+
+  const handleDeclineDraw = () => {
+    if (!drawModal) return;
+    const wasIncoming = drawModal.mode === 'incoming';
+    setDrawModal(null);
+    if (wasIncoming && playMode === 'friends' && inFree4Talk) {
+      if (!isRoomOwner) {
+        const ownerId = lobby.ownerId ?? f4tSdk.getOwnerId();
+        if (ownerId) f4tSdk.sendTo(ownerId, { type: 'REQ_DRAW_RESPONSE', accept: false }, 'TCP');
+      } else {
+        f4tSdk.broadcast({ type: 'DRAW_DECLINED', bySlot: mySlot ?? 0 }, 'TCP');
+      }
+    }
+  };
+
+  // Temporary AI Studio Test Lab actions
+  const handleStartChainJumpDemo = () => {
+    const demoState = createChainJumpDemoState();
+    const uid = meId ?? 'local-player';
+    const settings: RoomSettings = {
+      ...createDefaultSettings(),
+      botDifficulty: soloDifficulty,
+    };
+    const nextLobby: LobbyState = {
+      active: true,
+      ownerId: uid,
+      gameId: 'guti16',
+      screen: 'PLAYING',
+      seats: [
+        { slot: 0, kind: 'human', userId: uid },
+        { slot: 1, kind: 'bot', botDifficulty: soloDifficulty },
+      ],
+      spectatorIds: [],
+      settings,
+      kickedUntil: {},
+      matchNumber: lobby.matchNumber + 1,
+    };
+    playModeRef.current = 'solo';
+    setPlayMode('solo');
+    guti16HistoryRef.current = [];
+    setUndoCount(0);
+    comboTrackRef.current = { player: null, count: 0 };
+    clearHint();
+    setPreviewResult(null);
+    setDrawModal(null);
+    guti16Ref.current = demoState;
+    setGuti16State(demoState);
+    lobbyRef.current = nextLobby;
+    setLobby(nextLobby);
+    setJoinedRoom(true);
+    showBanner({ text: 'Jump left bead up → right → diag for 3× combo!', tone: 'gold' });
+  };
+
+  const handleTestPreviewTimer = () => {
+    if (effectiveScreen !== 'PLAYING') {
+      handleStartChainJumpDemo();
+    }
+    setLobby((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, turnTimerEnabled: true },
+    }));
+    window.setTimeout(() => setTurnSecondsLeft(8), 40);
+    showBanner({ text: 'Timer Ring preview: 8s left', tone: 'gold' });
+  };
+
+  const handleTestRecordSampleWin = () => {
+    setStats((prev) =>
+      recordMatchResult(prev, {
+        gameId: 'guti16',
+        outcome: 'win',
+        mode: 'solo',
+        opponentLabel: 'Bot (medium)',
+        myCaptures: 16,
+        oppCaptures: 6,
+        reason: 'All 16 Captured',
+      })
+    );
+    showBanner({ text: 'Added sample win to Stats & Streak', tone: 'emerald' });
+  };
+
+  const handleTestPreviewResult = (outcome: 'win' | 'loss' | 'draw') => {
+    if (effectiveScreen !== 'PLAYING') {
+      handleStartChainJumpDemo();
+    }
+    const target: PlayerSlot | 'draw' =
+      outcome === 'draw' ? 'draw' : outcome === 'win' ? (mySlot ?? 0) : (mySlot ?? 0) === 0 ? 1 : 0;
+    setPreviewResult(target);
+    if (outcome === 'draw') sound.playDrawOffer();
+    else sound.playWin();
+  };
+
   // Determine active winner & summary text for ResultModal
   const activeWinner: PlayerSlot | 'draw' | null =
     effectiveScreen !== 'PLAYING'
@@ -1477,15 +2048,19 @@ export default function App() {
       ? guti16State.winner
       : carromState.winner;
 
+  const modalWinner = previewResult ?? activeWinner;
+
   const resultSummary =
     activeGameId === 'guti3'
-      ? guti3State.winner === 'draw'
+      ? modalWinner === 'draw'
         ? 'Three repeated board positions ended the game in a draw.'
         : 'Aligned three beads across the board to win the match.'
       : activeGameId === 'guti16'
-      ? guti16State.winner === 'draw'
-        ? 'Eighty moves passed without a capture — match drawn.'
-        : guti16State.winReason === 'captured_all'
+      ? modalWinner === 'draw'
+        ? guti16State.winReason === 'mutual_draw'
+          ? 'Both players agreed to end this match in a draw.'
+          : 'Eighty moves passed without a capture — match drawn.'
+        : guti16State.winReason === 'captured_all' || previewResult !== null
         ? 'Captured all 16 opponent beads!'
         : 'Left the opponent with zero legal moves!'
       : 'Cleared all 9 coins with the Red Queen decided!';
@@ -1502,7 +2077,7 @@ export default function App() {
   if (isMinimized) {
     const activeTurnSeat = lobby.seats[currentTurnSlot];
     return (
-      <div className="h-[100dvh] w-full bg-[#09221c] border border-[#24594a] px-3 flex items-center justify-between gap-2 font-f4t overflow-hidden">
+      <div className="h-[100dvh] w-full bg-[#1a100c] border border-[#4f3529] px-3 flex items-center justify-between gap-2 font-f4t overflow-hidden">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-sm font-bold text-[#e8b838] whitespace-nowrap truncate">
             {lobby.active ? GAME_META[lobby.gameId].title : CURRENT_VARIANT.name}
@@ -1547,37 +2122,29 @@ export default function App() {
 
   const matchHud =
     effectiveScreen === 'PLAYING' ? (
-      <div className="flex items-center justify-center gap-1 sm:gap-1.5 min-w-0">
-        {/* Seat 0 slim pill */}
+      <div className="flex items-center justify-center gap-1 sm:gap-2 min-w-0">
+        {/* Seat 0 avatar-only compact pill */}
         <div
-          className={`h-7 sm:h-[30px] rounded-full pl-0.5 pr-2 border flex items-center gap-1 transition shrink-0 ${
+          title={getFallbackSeatName(0)}
+          className={`h-7 sm:h-[30px] rounded-full pl-0.5 pr-1.5 sm:pr-2 border flex items-center gap-1 transition shrink-0 ${
             activeWinner === 0
-              ? 'bg-[#1f5343] border-[#e8b838] win-seat-highlight'
+              ? 'bg-[#3d281f] border-[#d99b38] win-seat-highlight'
               : currentTurnSlot === 0 && activeWinner === null
-              ? 'bg-[#17473a] border-[#e8b838] shadow-[0_0_8px_rgba(232,184,56,0.22)]'
-              : 'bg-[#0f2f27] border-[#1f4f42]'
+              ? 'bg-[#322018] border-[#d99b38] shadow-[0_0_8px_rgba(217,155,56,0.28)]'
+              : 'bg-[#1c110d] border-[#4f3529]'
           }`}
         >
-          <F4TAvatar
+          <AvatarTimerRing
             userId={lobby.seats[0].userId}
             isBot={lobby.seats[0].kind === 'bot'}
             inFree4Talk={inFree4Talk && playMode === 'friends'}
-            sizeClass="w-5 h-5 sm:w-6 sm:h-6"
-          />
-          <F4TName
-            userId={lobby.seats[0].userId}
-            fallbackLabel={getFallbackSeatName(0)}
-            isBot={lobby.seats[0].kind === 'bot'}
-            inFree4Talk={inFree4Talk && playMode === 'friends'}
-            widthClass="w-[52px] sm:w-[68px]"
-            fontSize="11px"
-            fontWeight="700"
-            lineHeight="14px"
-            color="#F4F1E8"
-            textAlign="left"
+            active={turnTimerRunning && currentTurnSlot === 0}
+            secondsLeft={turnSecondsLeft}
+            totalSeconds={TURN_TIMER_SEC}
+            sizePx={22}
           />
           {activeGameId !== 'guti3' && (
-            <span className="text-[10px] font-bold text-[#9fc0b2] tabular-nums shrink-0">
+            <span className="text-[10px] sm:text-[11px] font-bold text-[#e8d5bd] tabular-nums shrink-0 leading-none">
               {activeGameId === 'guti16'
                 ? guti16State.counts[0]
                 : `${carromState.pocketedWhite}/9`}
@@ -1589,23 +2156,41 @@ export default function App() {
           />
         </div>
 
-        {/* Center score, optional Carrom Q badge & tiny quick icons */}
-        <div className="flex items-center gap-1 shrink-0 px-0.5">
-          <span
-            className="text-[11px] sm:text-xs font-bold text-[#e8b838] tabular-nums whitespace-nowrap px-0.5"
-            title="Series score"
-          >
-            {seriesWins[0]}–{seriesWins[1]}
-          </span>
-          {turnTimerRunning && (
-            <span
-              className={`text-[10px] font-bold tabular-nums ${
-                turnSecondsLeft <= 8 ? 'text-[#f87171]' : 'text-[#e8b838]'
-              }`}
+        {/* Center score (+ stacked timer seconds when running) & compact action icons */}
+        <div className="flex items-center gap-1 shrink-0">
+          {(playMode === 'solo' || playMode === 'local') && activeGameId !== 'carrom' && (
+            <button
+              type="button"
+              disabled={undoCount === 0 || activeWinner !== null}
+              onClick={handleUndo}
+              title="Undo move"
+              className="w-[22px] h-[22px] sm:w-6 sm:h-6 rounded-md bg-[#261812] border border-[#6e4c34] text-[#ccb59c] hover:text-[#d99b38] hover:border-[#d99b38] disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center transition cursor-pointer"
+              aria-label="Undo move"
             >
-              {turnSecondsLeft}s
-            </span>
+              <Undo2 className="w-3 h-3" />
+            </button>
           )}
+          <div className="flex flex-col items-center justify-center min-w-[26px] leading-none px-0.5">
+            <span
+              className="text-[11px] sm:text-xs font-bold text-[#e8b838] tabular-nums whitespace-nowrap leading-none"
+              title="Series score"
+            >
+              {seriesWins[0]}–{seriesWins[1]}
+            </span>
+            {turnTimerRunning && (
+              <span
+                className={`text-[9px] font-bold tabular-nums leading-none mt-[2px] ${
+                  turnSecondsLeft <= 7
+                    ? 'text-[#f87171]'
+                    : turnSecondsLeft <= 12
+                    ? 'text-[#fbbf24]'
+                    : 'text-[#e8b838]/90'
+                }`}
+              >
+                {turnSecondsLeft}s
+              </span>
+            )}
+          </div>
           {activeGameId === 'carrom' && (
             <span
               title={
@@ -1624,31 +2209,19 @@ export default function App() {
                   ? 'bg-[#3d1f14] border-[#e8b838] text-[#fde047]'
                   : carromState.queenStatus.startsWith('covered')
                   ? 'bg-[#1f3d2f] border-[#34c77b] text-[#bbf7d0]'
-                  : 'bg-[#11352c] border-[#23594a] text-[#fca5a5]'
+                  : 'bg-[#261812] border-[#6e4c34] text-[#fca5a5]'
               }`}
             >
               <span className="w-1.5 h-1.5 rounded-full bg-[#e11d48] shrink-0" aria-hidden="true" />
               Q
             </span>
           )}
-          {(playMode === 'solo' || playMode === 'local') && activeGameId !== 'carrom' && (
-            <button
-              type="button"
-              disabled={undoCount === 0 || activeWinner !== null}
-              onClick={handleUndo}
-              title="Undo move"
-              className="w-6 h-6 rounded-md bg-[#11352c] border border-[#23594a] text-[#d6e4dc] hover:text-[#e8b838] hover:border-[#e8b838] disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center transition cursor-pointer"
-              aria-label="Undo move"
-            >
-              <Undo2 className="w-3 h-3" />
-            </button>
-          )}
           {isHost && (
             <button
               type="button"
               onClick={handleRematch}
               title="Restart match"
-              className="w-6 h-6 rounded-md bg-[#11352c] border border-[#23594a] text-[#d6e4dc] hover:text-[#e8b838] hover:border-[#e8b838] flex items-center justify-center transition cursor-pointer"
+              className="w-[22px] h-[22px] sm:w-6 sm:h-6 rounded-md bg-[#261812] border border-[#6e4c34] text-[#ccb59c] hover:text-[#d99b38] hover:border-[#d99b38] flex items-center justify-center transition cursor-pointer"
               aria-label="Restart match"
             >
               <RotateCcw className="w-3 h-3" />
@@ -1656,14 +2229,15 @@ export default function App() {
           )}
         </div>
 
-        {/* Seat 1 slim pill */}
+        {/* Seat 1 avatar-only compact pill */}
         <div
-          className={`h-7 sm:h-[30px] rounded-full pl-2 pr-0.5 border flex items-center gap-1 transition shrink-0 ${
+          title={getFallbackSeatName(1)}
+          className={`h-7 sm:h-[30px] rounded-full pl-1.5 sm:pl-2 pr-0.5 border flex items-center gap-1 transition shrink-0 ${
             activeWinner === 1
-              ? 'bg-[#1f5343] border-[#e8b838] win-seat-highlight'
+              ? 'bg-[#3d281f] border-[#d99b38] win-seat-highlight'
               : currentTurnSlot === 1 && activeWinner === null
-              ? 'bg-[#17473a] border-[#e8b838] shadow-[0_0_8px_rgba(232,184,56,0.22)]'
-              : 'bg-[#0f2f27] border-[#1f4f42]'
+              ? 'bg-[#322018] border-[#d99b38] shadow-[0_0_8px_rgba(217,155,56,0.28)]'
+              : 'bg-[#1c110d] border-[#4f3529]'
           }`}
         >
           <span
@@ -1675,44 +2249,50 @@ export default function App() {
             aria-hidden="true"
           />
           {activeGameId !== 'guti3' && (
-            <span className="text-[10px] font-bold text-[#9fc0b2] tabular-nums shrink-0">
+            <span className="text-[10px] sm:text-[11px] font-bold text-[#e8d5bd] tabular-nums shrink-0 leading-none">
               {activeGameId === 'guti16'
                 ? guti16State.counts[1]
                 : `${carromState.pocketedBlack}/9`}
             </span>
           )}
-          <F4TName
-            userId={lobby.seats[1].userId}
-            fallbackLabel={getFallbackSeatName(1)}
-            isBot={lobby.seats[1].kind === 'bot'}
-            inFree4Talk={inFree4Talk && playMode === 'friends'}
-            widthClass="w-[52px] sm:w-[68px]"
-            fontSize="11px"
-            fontWeight="700"
-            lineHeight="14px"
-            color="#F4F1E8"
-            textAlign="right"
-          />
-          <F4TAvatar
+          <AvatarTimerRing
             userId={lobby.seats[1].userId}
             isBot={lobby.seats[1].kind === 'bot'}
             inFree4Talk={inFree4Talk && playMode === 'friends'}
-            sizeClass="w-5 h-5 sm:w-6 sm:h-6"
+            active={turnTimerRunning && currentTurnSlot === 1}
+            secondsLeft={turnSecondsLeft}
+            totalSeconds={TURN_TIMER_SEC}
+            sizePx={22}
           />
         </div>
       </div>
     ) : null;
 
   return (
-    <div className="app-root font-f4t">
-      {/* Ultra-Compact Single-Row Top Bar (~40px) */}
-      <header className="compact-header shrink-0 flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 border-b border-[#1c4a3e] bg-[#081f1a]/92">
+    <div
+      className="app-root font-f4t"
+      style={{
+        ...(activeTemplate.cssVars as React.CSSProperties),
+        background: activeTemplate.rootBg,
+        color: activeTemplate.textMain,
+        fontFamily: activeTemplate.bodyFont,
+      }}
+    >
+      {/* Ultra-Compact Single-Row Top Bar with centered avatar-only match HUD & integrated timer border */}
+      <header
+        className="compact-header relative shrink-0 flex items-center justify-between gap-1 sm:gap-2 px-1.5 sm:px-3 py-1.5 min-h-[44px]"
+        style={{
+          backgroundColor: activeTemplate.headerBg,
+          borderBottom: `1px solid ${activeTemplate.headerBorder}`,
+        }}
+      >
         <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 shrink-0">
           {effectiveScreen !== 'TITLE' && (
             <button
               type="button"
               onClick={effectiveScreen === 'PLAYING' ? handleBackToLobby : handleLeaveRoom}
-              className="w-7 h-7 rounded-md text-[#cfe0d7] hover:bg-[#133a30] hover:text-[#f4f1e8] flex items-center justify-center shrink-0 cursor-pointer"
+              className="w-7 h-7 rounded-md flex items-center justify-center shrink-0 cursor-pointer transition hover:opacity-80"
+              style={{ color: activeTemplate.textMain }}
               aria-label={effectiveScreen === 'PLAYING' ? 'Back to lobby' : 'Back to home'}
             >
               <ArrowLeft className="w-4 h-4" />
@@ -1725,32 +2305,59 @@ export default function App() {
               width={20}
               height={20}
               referrerPolicy="no-referrer"
-              className="w-5 h-5 rounded-full object-contain shrink-0"
+              className={`w-5 h-5 rounded-full object-contain shrink-0 ${
+                effectiveScreen === 'PLAYING' ? 'hidden sm:block' : 'block'
+              }`}
             />
           )}
           <span
-            className={`text-[13px] sm:text-[14px] font-bold tracking-tight text-[#f4f1e8] whitespace-nowrap shrink-0 ${
+            className={`text-[13px] sm:text-[14px] font-bold tracking-tight whitespace-nowrap shrink-0 ${
               effectiveScreen === 'PLAYING' ? 'hidden md:inline' : 'inline'
             }`}
+            style={{ color: activeTemplate.textMain, fontFamily: activeTemplate.displayFont }}
           >
             {CURRENT_VARIANT.name}
           </span>
         </div>
 
-        {/* Center inline HUD on desktop/tablet during active match */}
+        {/* Centered avatar-only match HUD on ALL screen sizes during active match */}
         {effectiveScreen === 'PLAYING' && (
-          <div className="hidden sm:flex items-center justify-center flex-1 min-w-0">
+          <div className="flex items-center justify-center flex-1 min-w-0 px-0.5">
             {matchHud}
           </div>
         )}
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setStatsOpen(true)}
+            className={`h-7 rounded-md text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 cursor-pointer transition hover:opacity-90 ${
+              effectiveScreen === 'PLAYING' ? 'w-6 sm:w-7 px-0' : 'px-2'
+            }`}
+            style={{
+              backgroundColor: activeTemplate.surfaceSubtle,
+              border: `1px solid ${activeTemplate.headerBorder}`,
+              color: activeTemplate.textMain,
+            }}
+            aria-label="Open match stats and history"
+            title="Stats & History"
+          >
+            <BarChart3 className="w-3.5 h-3.5 text-[#d99b38]" />
+            {effectiveScreen !== 'PLAYING' && (
+              <span className="hidden sm:inline">Stats</span>
+            )}
+          </button>
           <button
             type="button"
             onClick={() => setThemeOpen(true)}
-            className={`h-7 rounded-md bg-[#11352c] border border-[#215245] text-[#d6e4dc] hover:text-[#e8b838] hover:border-[#e8b838] text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 cursor-pointer ${
-              effectiveScreen === 'PLAYING' ? 'w-7 px-0' : 'px-2'
+            className={`h-7 rounded-md text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 cursor-pointer transition hover:opacity-90 ${
+              effectiveScreen === 'PLAYING' ? 'w-6 sm:w-7 px-0' : 'px-2'
             }`}
+            style={{
+              backgroundColor: activeTemplate.surfaceSubtle,
+              border: `1px solid ${activeTemplate.headerBorder}`,
+              color: activeTemplate.textMain,
+            }}
             aria-label="Choose board and piece design"
             title="Board & Guti styles"
           >
@@ -1764,9 +2371,14 @@ export default function App() {
             onClick={() =>
               setRulesOpenFor(effectiveScreen === 'TITLE' ? selectedTitleGame : activeGameId)
             }
-            className={`h-7 rounded-md bg-[#11352c] border border-[#215245] text-[#d6e4dc] hover:text-[#f4f1e8] hover:bg-[#18463a] text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 cursor-pointer ${
-              effectiveScreen === 'PLAYING' ? 'w-7 px-0' : 'px-2'
+            className={`h-7 rounded-md text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 cursor-pointer transition hover:opacity-90 ${
+              effectiveScreen === 'PLAYING' ? 'w-6 sm:w-7 px-0' : 'px-2'
             }`}
+            style={{
+              backgroundColor: activeTemplate.surfaceSubtle,
+              border: `1px solid ${activeTemplate.headerBorder}`,
+              color: activeTemplate.textMain,
+            }}
             aria-label="Open game rules"
             title="Rules"
           >
@@ -1778,13 +2390,39 @@ export default function App() {
           <button
             type="button"
             onClick={() => setMuted(sound.toggleMute())}
-            className="w-7 h-7 rounded-md bg-[#11352c] border border-[#215245] text-[#d6e4dc] hover:text-[#f4f1e8] hover:bg-[#18463a] flex items-center justify-center cursor-pointer"
+            className={`h-7 rounded-md flex items-center justify-center cursor-pointer transition hover:opacity-90 ${
+              effectiveScreen === 'PLAYING' ? 'w-6 sm:w-7' : 'w-7'
+            }`}
+            style={{
+              backgroundColor: activeTemplate.surfaceSubtle,
+              border: `1px solid ${activeTemplate.headerBorder}`,
+              color: activeTemplate.textMain,
+            }}
             aria-label={muted ? 'Unmute sound' : 'Mute sound'}
             title={muted ? 'Unmute' : 'Mute'}
           >
             {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
           </button>
         </div>
+
+        {/* Sleek turn timer progress bar integrated into the header bottom border */}
+        {effectiveScreen === 'PLAYING' && turnTimerRunning && activeWinner === null && (
+          <div
+            className="pointer-events-none absolute left-0 right-0 bottom-[-1px] h-[3px] bg-[#2a1a12]/90 overflow-hidden"
+            aria-hidden="true"
+          >
+            <div
+              className={`h-full transition-[width,background-color] duration-1000 linear ${
+                turnSecondsLeft <= 7
+                  ? 'bg-[#ef4444] shadow-[0_0_8px_rgba(239,68,68,0.85)]'
+                  : turnSecondsLeft <= 12
+                  ? 'bg-[#f59e0b] shadow-[0_0_6px_rgba(245,158,11,0.65)]'
+                  : 'bg-[#d99b38] shadow-[0_0_6px_rgba(217,155,56,0.5)]'
+              }`}
+              style={{ width: `${(turnSecondsLeft / TURN_TIMER_SEC) * 100}%` }}
+            />
+          </div>
+        )}
       </header>
 
       {/* Floating event banner (pure translate animation, ZERO scale overshoot!) */}
@@ -1844,280 +2482,89 @@ export default function App() {
       {effectiveScreen === 'TITLE' && (
         <main className="flex-1 min-h-0 overflow-y-auto nice-scroll px-3 sm:px-6 py-5 sm:py-8 flex flex-col items-center justify-center">
           <div className="w-full max-w-[840px] flex flex-col gap-5 sm:gap-6">
-            {/* Clean minimal hero (shown only in the multi-game bundle) */}
             {!IS_SINGLE_GAME && (
               <div className="text-center flex flex-col items-center gap-2">
-                <h1 className="text-[clamp(1.65rem,3.6vw,2.35rem)] font-bold tracking-tight leading-tight text-[#f4f1e8]">
+                <h1
+                  className="text-[clamp(1.65rem,3.6vw,2.35rem)] font-bold tracking-tight leading-tight"
+                  style={{
+                    color: activeTemplate.textMain,
+                    fontFamily: activeTemplate.displayFont,
+                  }}
+                >
                   {CURRENT_VARIANT.heroTitle}
                 </h1>
               </div>
             )}
 
-            {/* Guest waiting / live lobby card inside Free4Talk */}
+            {/* Guest waiting / Join / Watch Match card inside Free4Talk */}
             {inFree4Talk && !isRoomOwner ? (
-              <div className="w-full max-w-[420px] mx-auto rounded-2xl bg-[#11352c] border border-[#2a6756] p-5 flex flex-col items-center text-center gap-3.5">
+              <div className="w-full max-w-[380px] mx-auto">
                 {!lobby.active ? (
-                  <>
-                    <div className="w-11 h-11 rounded-full bg-[#17463a] border border-[#2f715f] text-[#e8b838] flex items-center justify-center">
-                      <Clock className="w-5 h-5" />
-                    </div>
-                    <h2 className="text-lg font-bold text-[#f4f1e8]">
-                      Waiting for room...
-                    </h2>
-                    <p className="text-sm text-[#b4cabf]">
-                      The host will open a game shortly.
-                    </p>
-                  </>
+                  <MatchEntryCard
+                    template={activeTemplate}
+                    mode="guest-waiting"
+                    title={CURRENT_VARIANT.name}
+                    logoSrc="./logo.png"
+                    inFree4Talk={inFree4Talk}
+                  />
                 ) : (
-                  <>
-                    <img
-                      src={GAME_LOGO_SRC[lobby.gameId]}
-                      alt={`${GAME_META[lobby.gameId].title} logo`}
-                      width={84}
-                      height={84}
-                      referrerPolicy="no-referrer"
-                      className="w-20 h-20 object-contain drop-shadow-[0_8px_18px_rgba(0,0,0,0.4)]"
-                    />
-                    <div className="flex flex-col items-center gap-1">
-                      <h2 className="text-xl font-bold text-[#f4f1e8]">
-                        {GAME_META[lobby.gameId].title}
-                      </h2>
-                      <div className="flex items-center justify-center gap-1 text-[13px] font-semibold leading-[18px] text-[#d6e4dc]">
-                        <span className="inline-flex h-[18px] items-center leading-[18px]">
-                          by
-                        </span>
-                        <F4TName
-                          userId={lobby.ownerId}
-                          fallbackLabel="Owner"
-                          inFree4Talk={inFree4Talk}
-                          widthClass="w-[96px]"
-                          fontSize="13px"
-                          fontWeight="700"
-                          lineHeight="18px"
-                          color="#E8B838"
-                          textAlign="left"
-                        />
-                      </div>
-                      <div className="text-xs text-[#b4cabf] tabular-nums">
-                        {lobby.seats.filter((s) => s.kind !== 'empty').length}/2 seated
-                        <span aria-hidden="true" className="mx-1.5 text-[#4a806f]">·</span>
-                        {lobby.screen === 'PLAYING' ? 'Playing' : 'Lobby'}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={activeKickRemainingSec > 0}
-                      onClick={handleGuestJoinRoom}
-                      className="w-full min-h-[44px] px-5 rounded-xl bg-[#e8b838] text-[#161512] font-bold text-sm hover:brightness-105 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer inline-flex items-center justify-center gap-2"
-                    >
-                      {activeKickRemainingSec > 0 ? (
-                        <>
-                          <Clock className="w-4 h-4" />
-                          Rejoin in {activeKickRemainingSec}s
-                        </>
-                      ) : (
-                        <>
-                          <Users className="w-4 h-4" />
-                          Join Room
-                        </>
-                      )}
-                    </button>
-                  </>
+                  <MatchEntryCard
+                    template={activeTemplate}
+                    mode={
+                      lobby.seats.some((s) => s.kind === 'empty') &&
+                      lobby.screen !== 'PLAYING'
+                        ? 'guest-open'
+                        : 'guest-live'
+                    }
+                    title={GAME_META[lobby.gameId].title}
+                    logoSrc={GAME_LOGO_SRC[lobby.gameId]}
+                    ownerId={lobby.ownerId}
+                    ownerFallbackLabel="Owner"
+                    inFree4Talk={inFree4Talk}
+                    seatedCount={lobby.seats.filter((s) => s.kind !== 'empty').length}
+                    isPlaying={lobby.screen === 'PLAYING'}
+                    kickRemainingSec={activeKickRemainingSec}
+                    onJoin={handleGuestJoinRoom}
+                    onWatch={handleGuestWatchMatch}
+                  />
                 )}
               </div>
             ) : (
               /* Owner (in Free4Talk) OR Standalone mode */
-              <>
-                {(() => {
-                  const hasModeTabs = inFree4Talk && isRoomOwner;
-                  const hasBotPicker = !inFree4Talk || ownerTab === 'solo';
-                  if (!hasModeTabs && !hasBotPicker) return null;
-
-                  const controlsContent = (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      className={
-                        IS_SINGLE_GAME
-                          ? 'w-full rounded-xl bg-[#0b2720] border border-[#1f4d41] p-2.5 flex flex-col items-center gap-2'
-                          : 'mx-auto rounded-2xl bg-[#11352c] border border-[#205245] p-2 sm:px-3.5 sm:py-2 shadow-[0_8px_22px_rgba(0,0,0,0.28)] flex flex-wrap items-center justify-center gap-2.5'
-                      }
-                    >
-                      {hasModeTabs && (
-                        <div
-                          className={`inline-flex items-center gap-1 p-1 rounded-xl bg-[#081f19] border border-[#1f4d41] ${
-                            IS_SINGLE_GAME ? 'w-full' : ''
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => setOwnerTab('friends')}
-                            className={`min-h-[36px] px-3.5 rounded-lg text-xs sm:text-sm font-bold transition whitespace-nowrap inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                              IS_SINGLE_GAME ? 'flex-1' : ''
-                            } ${
-                              ownerTab === 'friends'
-                                ? 'bg-[#e8b838] text-[#161512]'
-                                : 'text-[#b4cabf] hover:text-[#f4f1e8]'
-                            }`}
-                          >
-                            <Users className="w-3.5 h-3.5" />
-                            Friends
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setOwnerTab('solo')}
-                            className={`min-h-[36px] px-3.5 rounded-lg text-xs sm:text-sm font-bold transition whitespace-nowrap inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                              IS_SINGLE_GAME ? 'flex-1' : ''
-                            } ${
-                              ownerTab === 'solo'
-                                ? 'bg-[#e8b838] text-[#161512]'
-                                : 'text-[#b4cabf] hover:text-[#f4f1e8]'
-                            }`}
-                          >
-                            <Bot className="w-3.5 h-3.5" />
-                            Solo
-                          </button>
-                        </div>
-                      )}
-
-                      {hasModeTabs && hasBotPicker && !IS_SINGLE_GAME && (
-                        <span className="hidden sm:block w-px h-6 bg-[#24594a]" aria-hidden="true" />
-                      )}
-
-                      {hasBotPicker && (
-                        <div
-                          className={`inline-flex items-center gap-2 text-xs ${
-                            IS_SINGLE_GAME ? 'w-full justify-between' : ''
-                          }`}
-                        >
-                          <span className="text-[#b4cabf] font-semibold pl-1">Bot</span>
-                          <div
-                            className={`inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#081f19] border border-[#1f4d41] ${
-                              IS_SINGLE_GAME ? 'flex-1' : ''
-                            }`}
-                          >
-                            {(['easy', 'medium', 'hard'] as BotDifficulty[]).map((lvl) => (
-                              <button
-                                key={lvl}
-                                type="button"
-                                onClick={() => setSoloDifficulty(lvl)}
-                                className={`min-h-[32px] px-2.5 sm:px-3 rounded-md font-bold capitalize transition whitespace-nowrap cursor-pointer ${
-                                  IS_SINGLE_GAME ? 'flex-1' : ''
-                                } ${
-                                  soloDifficulty === lvl
-                                    ? 'bg-[#34c77b] text-[#071f1a]'
-                                    : 'text-[#b4cabf] hover:text-[#f4f1e8]'
-                                }`}
-                              >
-                                {lvl}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
+              <div
+                className={
+                  IS_SINGLE_GAME
+                    ? 'w-full max-w-[380px] mx-auto grid grid-cols-1 gap-4'
+                    : 'grid grid-cols-1 sm:grid-cols-3 gap-4 items-stretch'
+                }
+              >
+                {GAME_ORDER.map((id) => {
+                  const meta = GAME_META[id];
+                  const mode: EntryCardMode =
+                    inFree4Talk && isRoomOwner
+                      ? ownerTab === 'friends'
+                        ? 'host-friends'
+                        : 'host-solo'
+                      : 'standalone';
+                  return (
+                    <div key={id} onClick={() => setSelectedTitleGame(id)}>
+                      <MatchEntryCard
+                        template={activeTemplate}
+                        mode={mode}
+                        title={meta.title}
+                        logoSrc={GAME_LOGO_SRC[id]}
+                        inFree4Talk={inFree4Talk}
+                        soloDifficulty={soloDifficulty}
+                        onSelectOwnerTab={setOwnerTab}
+                        onSelectDifficulty={setSoloDifficulty}
+                        onCreateMatch={() => handleCreateFriendsRoom(id)}
+                        onPlaySolo={() => handleStartSolo(id)}
+                        onPlayLocal2P={() => handleStartLocal2P(id)}
+                      />
                     </div>
                   );
-
-                  return (
-                    <>
-                      {!IS_SINGLE_GAME && (
-                        <div className="flex justify-center w-full">{controlsContent}</div>
-                      )}
-
-                      {/* Clean Game Card(s) */}
-                      <div
-                        className={
-                          IS_SINGLE_GAME
-                            ? 'w-full max-w-[360px] mx-auto grid grid-cols-1 gap-4'
-                            : 'grid grid-cols-1 sm:grid-cols-3 gap-4 items-stretch'
-                        }
-                      >
-                        {GAME_ORDER.map((id) => {
-                          const meta = GAME_META[id];
-                          const selected = selectedTitleGame === id;
-                          return (
-                            <article
-                              key={id}
-                              onClick={() => setSelectedTitleGame(id)}
-                              className={`rounded-2xl bg-[#11352c] border p-5 transition flex flex-col items-center text-center gap-4 cursor-pointer ${
-                                selected
-                                  ? 'border-[#e8b838] shadow-[0_12px_30px_rgba(0,0,0,0.34)]'
-                                  : 'border-[#205245] hover:border-[#307462]'
-                              }`}
-                            >
-                              <img
-                                src={GAME_LOGO_SRC[id]}
-                                alt={`${meta.title} logo`}
-                                width={108}
-                                height={108}
-                                referrerPolicy="no-referrer"
-                                className="w-24 h-24 sm:w-28 sm:h-28 object-contain drop-shadow-[0_10px_22px_rgba(0,0,0,0.42)]"
-                              />
-
-                              <h2 className="text-xl font-bold text-[#f4f1e8] tracking-tight">
-                                {meta.title}
-                              </h2>
-
-                              {IS_SINGLE_GAME && controlsContent}
-
-                              <div className="w-full mt-auto flex flex-col gap-2">
-                                {inFree4Talk && isRoomOwner ? (
-                                  ownerTab === 'friends' ? (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleCreateFriendsRoom(id);
-                                      }}
-                                      className="w-full min-h-[44px] px-4 rounded-xl bg-[#e8b838] text-[#161512] font-bold text-sm hover:brightness-105 transition whitespace-nowrap cursor-pointer"
-                                    >
-                                      + Create Room
-                                    </button>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleStartSolo(id);
-                                      }}
-                                      className="w-full min-h-[44px] px-4 rounded-xl bg-[#e8b838] text-[#161512] font-bold text-sm hover:brightness-105 transition whitespace-nowrap cursor-pointer"
-                                    >
-                                      Play vs Bot
-                                    </button>
-                                  )
-                                ) : (
-                                  <div className="flex gap-2">
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleStartSolo(id);
-                                      }}
-                                      className="flex-1 min-h-[44px] px-3 rounded-xl bg-[#e8b838] text-[#161512] font-bold text-xs sm:text-sm hover:brightness-105 transition whitespace-nowrap cursor-pointer"
-                                    >
-                                      vs Bot
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleStartLocal2P(id);
-                                      }}
-                                      className="flex-1 min-h-[44px] px-3 rounded-xl bg-[#17463a] border border-[#2b6b5a] text-[#f4f1e8] font-semibold text-xs sm:text-sm hover:bg-[#1f594a] transition whitespace-nowrap cursor-pointer"
-                                    >
-                                      Local 2P
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                            </article>
-                          );
-                        })}
-                      </div>
-                    </>
-                  );
-                })()}
-              </>
+                })}
+              </div>
             )}
           </div>
         </main>
@@ -2130,6 +2577,7 @@ export default function App() {
           inFree4Talk={inFree4Talk}
           meId={meId}
           isOwner={isHost}
+          template={activeTemplate}
           onSelectGame={handleSelectGame}
           onUpdateSettings={handleUpdateSettings}
           onSit={handleSit}
@@ -2146,22 +2594,6 @@ export default function App() {
       {/* ─── ACTIVE GAME TABLE ───────────────────────────────────────────── */}
       {effectiveScreen === 'PLAYING' && (
         <main className="compact-game-pad flex-1 min-h-0 px-2 sm:px-4 py-1.5 sm:py-2 flex flex-col items-center gap-1 overflow-hidden">
-          {/* Mobile-only compact HUD (on sm+ screens it sits inside the top header bar) */}
-          <div className="sm:hidden shrink-0 w-full flex items-center justify-center py-0.5">
-            {matchHud}
-          </div>
-
-          {/* Optional hairline timer bar, Spectator label, or Winning Move beat */}
-          {turnTimerRunning && activeWinner === null && (
-            <div className="shrink-0 w-full max-w-[320px] mx-auto h-[3px] rounded-full bg-[#13382e] overflow-hidden">
-              <div
-                className={`h-full transition-[width] duration-1000 linear ${
-                  turnSecondsLeft <= 8 ? 'bg-[#ef4444]' : 'bg-[#e8b838]'
-                }`}
-                style={{ width: `${(turnSecondsLeft / TURN_TIMER_SEC) * 100}%` }}
-              />
-            </div>
-          )}
           {activeWinner !== null ? (
             <div className="shrink-0 flex items-center justify-center text-xs font-bold leading-[16px] text-[#e8b838] fade-in-slide">
               {activeWinner === 'draw' ? 'Match Drawn' : 'Winning Move!'}
@@ -2191,6 +2623,9 @@ export default function App() {
                 mySlot={mySlot}
                 boardThemeId={themePrefs.gutiBoard}
                 pieceThemeId={themePrefs.gutiPieces}
+                hintMove={hintMove}
+                comboEvent={comboEvent}
+                reactions={reactions}
                 onMove={handleGuti16Move}
                 onEndChain={handleGuti16EndChain}
               />
@@ -2211,22 +2646,139 @@ export default function App() {
               />
             )}
           </div>
+
+          {/* Slim Quick Controls Bar for 16 Guti (Hint, Reactions, Timer, Draw) */}
+          {activeGameId === 'guti16' && activeWinner === null && (
+            <div className="relative shrink-0 flex items-center justify-center gap-1.5 pb-0.5 compact-hide-landscape">
+              {reactionTrayOpen && (
+                <div className="absolute bottom-9 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1 px-2 py-1 rounded-full bg-[#20130e]/95 border border-[#d99b38]/65 shadow-[0_10px_28px_rgba(0,0,0,0.55)] fade-in-slide">
+                  {QUICK_REACTIONS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => handleSendReaction(emoji)}
+                      className="w-8 h-8 rounded-full hover:bg-[#3a251c] active:scale-90 transition text-lg leading-none flex items-center justify-center cursor-pointer"
+                      aria-label={`Send ${emoji} reaction`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={handleShowHint}
+                disabled={!canInteractBoard}
+                className="font-f4t h-7 px-2.5 rounded-full bg-[#261812] border border-[#6e4c34]/75 text-[#e8d5bd] hover:border-[#38bdf8] hover:text-[#7dd3fc] disabled:opacity-35 disabled:cursor-not-allowed text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition"
+                title="Show best move hint"
+              >
+                <Lightbulb className="w-3 h-3 text-[#38bdf8]" />
+                <span>Hint</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setReactionTrayOpen((v) => !v)}
+                className={`font-f4t h-7 px-2.5 rounded-full border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition ${
+                  reactionTrayOpen
+                    ? 'bg-[#3b2518] border-[#d99b38] text-[#fde68a]'
+                    : 'bg-[#261812] border-[#6e4c34]/75 text-[#e8d5bd] hover:border-[#d99b38]'
+                }`}
+                title="Send quick reaction emoji"
+              >
+                <Smile className="w-3 h-3 text-[#facc15]" />
+                <span>React</span>
+              </button>
+
+              {isHost && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleUpdateSettings({
+                      turnTimerEnabled: !lobby.settings.turnTimerEnabled,
+                    })
+                  }
+                  className={`font-f4t h-7 px-2.5 rounded-full border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition ${
+                    lobby.settings.turnTimerEnabled
+                      ? 'bg-[#3b2518] border-[#d99b38] text-[#fde68a]'
+                      : 'bg-[#261812] border-[#6e4c34]/75 text-[#e8d5bd] hover:border-[#d99b38]'
+                  }`}
+                  title="Toggle 30s turn timer ring"
+                >
+                  <Clock className="w-3 h-3 text-[#d99b38]" />
+                  <span>{lobby.settings.turnTimerEnabled ? 'Timer On' : 'Timer'}</span>
+                </button>
+              )}
+
+              {(mySlot !== null || playMode === 'local') && (
+                <button
+                  type="button"
+                  disabled={drawOfferPending}
+                  onClick={handleOfferDraw}
+                  className="font-f4t h-7 px-2.5 rounded-full bg-[#261812] border border-[#6e4c34]/75 text-[#e8d5bd] hover:border-[#d99b38] disabled:opacity-40 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition"
+                  title="Offer a draw"
+                >
+                  <Handshake className="w-3 h-3 text-[#d99b38]" />
+                  <span>{drawOfferPending ? 'Sent…' : 'Draw'}</span>
+                </button>
+              )}
+            </div>
+          )}
         </main>
       )}
 
       {/* Match Result Modal (delayed ~1.15s so players see the winning move clearly) */}
-      {activeWinner !== null && showResultModal && (
+      {((activeWinner !== null && showResultModal) || previewResult !== null) && modalWinner !== null && (
         <ResultModal
           gameId={activeGameId}
-          winner={activeWinner}
+          winner={modalWinner}
           summaryText={resultSummary}
           seats={lobby.seats}
           inFree4Talk={inFree4Talk && playMode === 'friends'}
           canRematch={isHost || playMode !== 'friends'}
           seriesScore={seriesWins}
+          winStreak={stats.currentStreak}
+          isMyWin={
+            modalWinner !== 'draw' &&
+            (playMode === 'local' ? modalWinner === 0 : modalWinner === mySlot)
+          }
           backLabel={playMode === 'friends' && inFree4Talk && !isRoomOwner ? 'Leave Table' : 'Back to Lobby'}
-          onRematch={handleRematch}
-          onBackToLobby={handleBackToLobby}
+          onRematch={() => {
+            setPreviewResult(null);
+            handleRematch();
+          }}
+          onBackToLobby={() => {
+            setPreviewResult(null);
+            handleBackToLobby();
+          }}
+          onOpenStats={() => {
+            setPreviewResult(null);
+            setStatsOpen(true);
+          }}
+        />
+      )}
+
+      {/* Draw Offer Modal */}
+      {drawModal && (
+        <DrawOfferModal
+          mode={drawModal.mode}
+          senderLabel={
+            drawModal.fromSlot !== null
+              ? getFallbackSeatName(drawModal.fromSlot)
+              : 'Opponent'
+          }
+          onAccept={handleAcceptDraw}
+          onDecline={handleDeclineDraw}
+        />
+      )}
+
+      {/* Stats & Match History Modal */}
+      {statsOpen && (
+        <StatsModal
+          stats={stats}
+          onClear={() => setStats(clearStats())}
+          onClose={() => setStatsOpen(false)}
         />
       )}
 
@@ -2244,6 +2796,51 @@ export default function App() {
           onClose={() => setThemeOpen(false)}
         />
       )}
+
+      {/* Temporary AI Studio Feature Test Lab (remove once user finishes testing) */}
+      <DevTestDock
+        isPlayingGuti16={effectiveScreen === 'PLAYING' && activeGameId === 'guti16'}
+        onStartChainJumpDemo={handleStartChainJumpDemo}
+        onTriggerCombo={(count) => {
+          if (effectiveScreen !== 'PLAYING') {
+            handleStartChainJumpDemo();
+          }
+          triggerCombo(count, false);
+        }}
+        onSendTestReaction={() => {
+          if (effectiveScreen !== 'PLAYING') {
+            handleStartChainJumpDemo();
+          }
+          const emoji =
+            QUICK_REACTIONS[Math.floor(Math.random() * QUICK_REACTIONS.length)];
+          spawnReaction(emoji, 1, 'Opponent');
+        }}
+        onPreviewTimerLow={handleTestPreviewTimer}
+        onTriggerHint={() => {
+          if (effectiveScreen !== 'PLAYING') {
+            handleStartChainJumpDemo();
+            window.setTimeout(() => {
+              const s = chooseGuti16BotMove(guti16Ref.current, 'hard');
+              if (s && !('endChain' in s)) {
+                setHintMove({ from: s.from, to: s.to });
+                sound.playHint();
+              }
+            }, 80);
+            return;
+          }
+          handleShowHint();
+        }}
+        onTriggerDrawOffer={() => {
+          if (effectiveScreen !== 'PLAYING') {
+            handleStartChainJumpDemo();
+          }
+          setDrawModal({ mode: 'incoming', fromSlot: 1 });
+          sound.playDrawOffer();
+        }}
+        onRecordSampleWin={handleTestRecordSampleWin}
+        onOpenStats={() => setStatsOpen(true)}
+        onPreviewResult={handleTestPreviewResult}
+      />
     </div>
   );
 }
