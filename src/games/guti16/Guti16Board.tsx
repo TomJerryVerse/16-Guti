@@ -12,6 +12,7 @@ import {
 } from './engine';
 import { sound } from '../../utils/sound';
 import { haptic } from '../../utils/haptics';
+import { F4TName } from '../../components/F4TIdentity';
 import {
   getGutiBoardTheme,
   getGutiPieceTheme,
@@ -23,6 +24,7 @@ interface Guti16BoardProps {
   state: Guti16State;
   canInteract: boolean;
   mySlot: PlayerSlot | null;
+  inFree4Talk?: boolean;
   boardThemeId?: GutiBoardThemeId;
   pieceThemeId?: GutiPieceThemeId;
   hintMove?: { from: number; to: number } | null;
@@ -61,6 +63,7 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
   state,
   canInteract,
   mySlot,
+  inFree4Talk = false,
   boardThemeId = 'classic',
   pieceThemeId = 'classic',
   hintMove = null,
@@ -87,7 +90,6 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
   );
 
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const boardFrameRef = useRef<HTMLDivElement | null>(null);
   const dragBeadRef = useRef<SVGGElement | null>(null);
   const dragLineRef = useRef<SVGLineElement | null>(null);
   const glideBeadRef = useRef<SVGGElement | null>(null);
@@ -269,28 +271,6 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
       if (dragRafRef.current !== null) cancelAnimationFrame(dragRafRef.current);
     };
   }, []);
-
-  // Trigger subtle board shake without remounting SVG or interrupting bead animations
-  useEffect(() => {
-    if (!comboEvent || comboEvent.count < 2 || prefersReducedMotion()) return;
-    const el = boardFrameRef.current;
-    if (!el || typeof el.animate !== 'function') return;
-    const anim = el.animate(
-      [
-        { transform: 'translate3d(0, 0, 0)' },
-        { transform: 'translate3d(-4px, 1px, 0)', offset: 0.18 },
-        { transform: 'translate3d(4px, -1px, 0)', offset: 0.36 },
-        { transform: 'translate3d(-3px, 1px, 0)', offset: 0.54 },
-        { transform: 'translate3d(2px, 0, 0)', offset: 0.72 },
-        { transform: 'translate3d(0, 0, 0)' },
-      ],
-      {
-        duration: 320,
-        easing: 'cubic-bezier(0.36, 0.07, 0.19, 0.97)',
-      }
-    );
-    return () => anim.cancel();
-  }, [comboEvent]);
 
   const isMyInteractiveTurn =
     canInteract &&
@@ -531,7 +511,6 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
   return (
     <div className="flex flex-col items-center justify-center w-full h-full min-h-0 gap-1.5">
       <div
-        ref={boardFrameRef}
         className={`relative h-full max-h-[500px] w-auto max-w-full aspect-[360/520] compact-board-wrap rounded-2xl border-2 shadow-[0_20px_46px_rgba(0,0,0,0.52),inset_0_2px_6px_rgba(255,240,210,0.28)] p-1.5 sm:p-2.5 transition-colors duration-200 ${boardTheme.outerClass}`}
       >
         <div
@@ -1154,9 +1133,19 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
                   <span className="text-[30px] sm:text-[34px] leading-none drop-shadow-[0_6px_12px_rgba(0,0,0,0.6)]">
                     {r.emoji}
                   </span>
-                  {r.label && (
-                    <span className="font-f4t text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#1a100c]/88 border border-[#d99b38]/55 text-[#f8efe2] whitespace-nowrap">
-                      {r.label}
+                  {(r.userId || r.label) && (
+                    <span className="font-f4t inline-flex items-center justify-center px-2 py-0.5 rounded-full bg-[#1a100c]/90 border border-[#d99b38]/55 text-[#f8efe2] whitespace-nowrap">
+                      <F4TName
+                        userId={r.userId}
+                        fallbackLabel={r.label ?? ''}
+                        inFree4Talk={inFree4Talk}
+                        widthClass="w-[82px]"
+                        fontSize="10px"
+                        fontWeight="700"
+                        lineHeight="14px"
+                        color="#f8efe2"
+                        textAlign="center"
+                      />
                     </span>
                   )}
                 </div>
@@ -1165,18 +1154,6 @@ export const Guti16Board: React.FC<Guti16BoardProps> = ({
           )}
         </div>
       </div>
-
-      {canInteract && state.chainPiece !== null && (
-        <div className="flex items-center justify-center px-2">
-          <button
-            type="button"
-            onClick={onEndChain}
-            className="font-f4t min-h-[40px] px-4 py-1.5 rounded-lg bg-[#d99b38] text-[#1b1109] font-bold text-xs sm:text-sm hover:brightness-105 active:translate-y-px transition whitespace-nowrap cursor-pointer"
-          >
-            End Chain Turn
-          </button>
-        </div>
-      )}
     </div>
   );
 };

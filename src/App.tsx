@@ -8,7 +8,6 @@ import {
   ArrowLeft,
   BarChart3,
   BookOpen,
-  Clock,
   Handshake,
   Lightbulb,
   RotateCcw,
@@ -38,10 +37,9 @@ import {
   type RoomSettings,
   type SeatInfo,
 } from './types/game';
-import { AvatarTimerRing } from './components/AvatarTimerRing';
-import { DevTestDock } from './components/DevTestDock';
+import { DevTestDock, type LobbyPreviewMode } from './components/DevTestDock';
 import { DrawOfferModal } from './components/DrawOfferModal';
-import { F4TName } from './components/F4TIdentity';
+import { F4TAvatar, F4TName } from './components/F4TIdentity';
 import { LobbyPanel } from './components/LobbyPanel';
 import { MatchEntryCard, type EntryCardMode } from './components/MatchEntryCard';
 import { ResultModal } from './components/ResultModal';
@@ -105,7 +103,6 @@ function createChainJumpDemoState(): Guti16State {
     turn: 0,
     counts: [4, 5],
     captured: [11, 12],
-    forcedCapture: false,
     chainPiece: null,
     moveCount: 23,
     quietMoves: 0,
@@ -116,7 +113,6 @@ function createChainJumpDemoState(): Guti16State {
 }
 
 const KICK_COOLDOWN_MS = 30_000;
-const TURN_TIMER_SEC = 30;
 const KICK_STORAGE_KEY = 'dbg_kicked_until';
 const GAME_ORDER: GameId[] = CURRENT_VARIANT.games;
 const GAME_LOGO_SRC: Record<GameId, string> = {
@@ -128,9 +124,7 @@ const GAME_LOGO_SRC: Record<GameId, string> = {
 function createDefaultSettings(): RoomSettings {
   return {
     guti3Variant: 'slide',
-    guti16ForcedCapture: false,
     carromFlipView: true,
-    turnTimerEnabled: false,
     botDifficulty: 'medium',
   };
 }
@@ -195,7 +189,6 @@ export default function App() {
   const [banner, setBanner] = useState<BannerNotice | null>(null);
   const [seriesWins, setSeriesWins] = useState<[number, number]>([0, 0]);
   const [undoCount, setUndoCount] = useState<number>(0);
-  const [turnSecondsLeft, setTurnSecondsLeft] = useState<number>(TURN_TIMER_SEC);
   const [showResultModal, setShowResultModal] = useState<boolean>(false);
   const [statsOpen, setStatsOpen] = useState<boolean>(false);
   const [settingsMenuOpen, setSettingsMenuOpen] = useState<boolean>(false);
@@ -229,6 +222,12 @@ export default function App() {
   } | null>(null);
   const [drawOfferPending, setDrawOfferPending] = useState<boolean>(false);
   const [previewResult, setPreviewResult] = useState<PlayerSlot | 'draw' | null>(null);
+  const [lobbyPreview, setLobbyPreview] = useState<LobbyPreviewMode>(null);
+  const [previewSettings, setPreviewSettings] = useState<RoomSettings>(() => ({
+    guti3Variant: 'slide',
+    carromFlipView: false,
+    botDifficulty: 'medium',
+  }));
 
   const activeTemplate = CARVED_TEAK_THEME;
 
@@ -240,7 +239,7 @@ export default function App() {
 
   // Active game states
   const [guti3State, setGuti3State] = useState<Guti3State>(() => createGuti3State('slide'));
-  const [guti16State, setGuti16State] = useState<Guti16State>(() => createGuti16State(false));
+  const [guti16State, setGuti16State] = useState<Guti16State>(() => createGuti16State());
   const [carromState, setCarromState] = useState<CarromState>(() => createCarromState());
   const [carromPendingShot, setCarromPendingShot] = useState<{
     shotId: number;
@@ -317,11 +316,11 @@ export default function App() {
   );
 
   const spawnReaction = useCallback(
-    (emoji: string, fromSlot: PlayerSlot | null, label?: string) => {
+    (emoji: string, fromSlot: PlayerSlot | null, label?: string, userId?: string | null) => {
       const id = reactionIdRef.current++;
       const xPercent = 22 + Math.random() * 56;
       const driftX = Math.round((Math.random() - 0.5) * 34);
-      const bubble: ReactionBubble = { id, emoji, fromSlot, xPercent, driftX, label };
+      const bubble: ReactionBubble = { id, emoji, fromSlot, xPercent, driftX, userId, label };
       setReactions((prev) => [...prev.slice(-5), bubble]);
       sound.playReaction();
       window.setTimeout(() => {
@@ -397,7 +396,6 @@ export default function App() {
       guti3HistoryRef.current = [];
       guti16HistoryRef.current = [];
       setUndoCount(0);
-      setTurnSecondsLeft(TURN_TIMER_SEC);
       comboTrackRef.current = { player: null, count: 0 };
       setComboEvent(null);
       setHintMove(null);
@@ -412,7 +410,7 @@ export default function App() {
         return s;
       }
       if (gameId === 'guti16') {
-        const s = createGuti16State(settings.guti16ForcedCapture);
+        const s = createGuti16State();
         guti16Ref.current = s;
         setGuti16State(s);
         return s;
@@ -824,6 +822,33 @@ export default function App() {
           return;
         }
 
+        // Allow both seated players and spectators (unless kicked) to send reactions
+        if (payload.type === 'REACTION') {
+          const kickedUntil = curLobby.kickedUntil[fromId] ?? 0;
+          if (kickedUntil > Date.now()) return;
+          const matchingSeat = curLobby.seats.find(
+            (s) => s.kind === 'human' && s.userId === fromId
+          );
+          const senderSlot: PlayerSlot | null = matchingSeat ? matchingSeat.slot : null;
+          spawnReaction(payload.emoji, senderSlot, undefined, fromId);
+          // Re-broadcast to everyone else in the room (players & spectators)
+          for (const p of f4tSdk.participants) {
+            if (p.id !== f4tSdk.me?.id && p.id !== fromId) {
+              f4tSdk.sendTo(
+                p.id,
+                {
+                  type: 'REACTION',
+                  emoji: payload.emoji,
+                  fromSlot: senderSlot,
+                  fromUserId: fromId,
+                },
+                'UDP'
+              );
+            }
+          }
+          return;
+        }
+
         // Gameplay requests (strictly validated against seated player slot!)
         const senderSeat = curLobby.seats.find(
           (s) => s.kind === 'human' && s.userId === fromId
@@ -887,20 +912,6 @@ export default function App() {
             commitGuti16MutualDraw();
           } else {
             showBanner({ text: 'Draw offer declined', tone: 'neutral' });
-          }
-          return;
-        }
-        if (payload.type === 'REACTION') {
-          spawnReaction(payload.emoji, senderSeat.slot);
-          // Re-broadcast to everyone else in the room (e.g. spectators)
-          for (const p of f4tSdk.participants) {
-            if (p.id !== f4tSdk.me?.id && p.id !== fromId) {
-              f4tSdk.sendTo(
-                p.id,
-                { type: 'REACTION', emoji: payload.emoji, fromSlot: senderSeat.slot },
-                'UDP'
-              );
-            }
           }
           return;
         }
@@ -1018,7 +1029,7 @@ export default function App() {
       }
 
       if (payload.type === 'REACTION') {
-        spawnReaction(payload.emoji, payload.fromSlot);
+        spawnReaction(payload.emoji, payload.fromSlot, undefined, payload.fromUserId ?? null);
         return;
       }
 
@@ -1390,104 +1401,6 @@ export default function App() {
     guti16State.winReason,
     carromState.pocketedWhite,
     carromState.pocketedBlack,
-  ]);
-
-  const turnKey =
-    activeGameId === 'guti3'
-      ? `${lobby.matchNumber}:g3:${currentTurnSlot}:${guti3State.moveCount}`
-      : activeGameId === 'guti16'
-      ? `${lobby.matchNumber}:g16:${currentTurnSlot}:${guti16State.moveCount}:${guti16State.chainPiece ?? ''}`
-      : `${lobby.matchNumber}:cr:${currentTurnSlot}:${carromState.shotCount}:${carromState.phase}`;
-
-  const turnTimerRunning =
-    effectiveScreen === 'PLAYING' &&
-    lobby.settings.turnTimerEnabled &&
-    activeMatchWinner === null &&
-    currentSeatInfo.kind === 'human' &&
-    (activeGameId !== 'carrom' || carromState.phase === 'aim');
-
-  useEffect(() => {
-    if (!turnTimerRunning) {
-      setTurnSecondsLeft(TURN_TIMER_SEC);
-      return;
-    }
-    setTurnSecondsLeft(TURN_TIMER_SEC);
-    const interval = window.setInterval(() => {
-      setTurnSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [turnTimerRunning, turnKey]);
-
-  // Subtle low-timer tick warning for urgency
-  useEffect(() => {
-    if (turnTimerRunning && turnSecondsLeft > 0 && turnSecondsLeft <= 5) {
-      sound.playTickWarning();
-    }
-  }, [turnTimerRunning, turnSecondsLeft]);
-
-  useEffect(() => {
-    if (!turnTimerRunning || !isHost || turnSecondsLeft > 0) return;
-    if (activeGameId === 'guti3') {
-      const move = chooseGuti3BotMove(guti3Ref.current, 'easy');
-      if (move) {
-        commitGuti3Move(move.from, move.to, currentTurnSlot);
-        showBanner({ text: "Time's up — auto move", tone: 'gold' });
-      }
-      return;
-    }
-    if (activeGameId === 'guti16') {
-      const choice = chooseGuti16BotMove(guti16Ref.current, 'easy');
-      if (!choice) return;
-      if ('endChain' in choice) {
-        commitGuti16EndChain(currentTurnSlot);
-      } else {
-        commitGuti16Move(choice.from, choice.to, currentTurnSlot);
-      }
-      showBanner({ text: "Time's up — auto move", tone: 'gold' });
-      return;
-    }
-    if (activeGameId === 'carrom') {
-      const cur = carromRef.current;
-      if (cur.phase !== 'aim' || cur.winner !== null) return;
-      const nextTurn: PlayerSlot = cur.turn === 0 ? 1 : 0;
-      const nextState: CarromState = {
-        ...cur,
-        turn: nextTurn,
-        phase: 'aim',
-        striker: {
-          x: findClosestClearBaselineX(cur.striker.x, nextTurn, cur.coins),
-          y: baselineYForSlot(nextTurn),
-          vx: 0,
-          vy: 0,
-          pocketed: false,
-        },
-        lastEvent: {
-          text: "Time's up — turn passed",
-          player: cur.turn,
-          tone: 'neutral',
-          id: Date.now(),
-        },
-      };
-      carromRef.current = nextState;
-      setCarromState(nextState);
-      setCarromPendingShot(null);
-      setCarromStrikerPreview(null);
-      showBanner({ text: "Time's up — turn passed", tone: 'neutral' });
-      if (playModeRef.current === 'friends' && f4tSdk.inFree4Talk && f4tSdk.isMeOwner()) {
-        seqRef.current += 1;
-        f4tSdk.broadcast({ type: 'CARROM_SYNC', state: nextState, seq: seqRef.current }, 'TCP');
-      }
-    }
-  }, [
-    turnTimerRunning,
-    turnSecondsLeft,
-    isHost,
-    activeGameId,
-    currentTurnSlot,
-    commitGuti3Move,
-    commitGuti16Move,
-    commitGuti16EndChain,
-    showBanner,
   ]);
 
   const handleUndo = () => {
@@ -1899,15 +1812,22 @@ export default function App() {
     if (now - lastReactionAtRef.current < 450) return;
     lastReactionAtRef.current = now;
     setReactionTrayOpen(false);
-    spawnReaction(emoji, mySlot);
+    spawnReaction(emoji, mySlot, undefined, meId);
     if (playMode === 'friends' && inFree4Talk) {
       if (!isRoomOwner) {
         const ownerId = lobby.ownerId ?? f4tSdk.getOwnerId();
         if (ownerId) {
-          f4tSdk.sendTo(ownerId, { type: 'REACTION', emoji, fromSlot: mySlot }, 'UDP');
+          f4tSdk.sendTo(
+            ownerId,
+            { type: 'REACTION', emoji, fromSlot: mySlot, fromUserId: meId },
+            'UDP'
+          );
         }
       } else {
-        f4tSdk.broadcast({ type: 'REACTION', emoji, fromSlot: mySlot }, 'UDP');
+        f4tSdk.broadcast(
+          { type: 'REACTION', emoji, fromSlot: mySlot, fromUserId: meId },
+          'UDP'
+        );
       }
     }
   };
@@ -2002,18 +1922,6 @@ export default function App() {
     setLobby(nextLobby);
     setJoinedRoom(true);
     showBanner({ text: 'Jump left bead up → right → diag for 3× combo!', tone: 'gold' });
-  };
-
-  const handleTestPreviewTimer = () => {
-    if (effectiveScreen !== 'PLAYING') {
-      handleStartChainJumpDemo();
-    }
-    setLobby((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, turnTimerEnabled: true },
-    }));
-    window.setTimeout(() => setTurnSecondsLeft(8), 40);
-    showBanner({ text: 'Timer Ring preview: 8s left', tone: 'gold' });
   };
 
   const handleTestRecordSampleWin = () => {
@@ -2138,14 +2046,11 @@ export default function App() {
               : 'bg-[#1c110d] border-[#4f3529]'
           }`}
         >
-          <AvatarTimerRing
+          <F4TAvatar
             userId={lobby.seats[0].userId}
             isBot={lobby.seats[0].kind === 'bot'}
             inFree4Talk={inFree4Talk && playMode === 'friends'}
-            active={turnTimerRunning && currentTurnSlot === 0}
-            secondsLeft={turnSecondsLeft}
-            totalSeconds={TURN_TIMER_SEC}
-            sizePx={22}
+            sizeClass="w-[22px] h-[22px]"
           />
           {activeGameId !== 'guti3' && (
             <span className="text-[10px] sm:text-[11px] font-bold text-[#e8d5bd] tabular-nums shrink-0 leading-none">
@@ -2181,19 +2086,6 @@ export default function App() {
             >
               {seriesWins[0]}–{seriesWins[1]}
             </span>
-            {turnTimerRunning && (
-              <span
-                className={`text-[9px] font-bold tabular-nums leading-none mt-[2px] ${
-                  turnSecondsLeft <= 7
-                    ? 'text-[#f87171]'
-                    : turnSecondsLeft <= 12
-                    ? 'text-[#fbbf24]'
-                    : 'text-[#e8b838]/90'
-                }`}
-              >
-                {turnSecondsLeft}s
-              </span>
-            )}
           </div>
           {activeGameId === 'carrom' && (
             <span
@@ -2259,14 +2151,11 @@ export default function App() {
                 : `${carromState.pocketedBlack}/9`}
             </span>
           )}
-          <AvatarTimerRing
+          <F4TAvatar
             userId={lobby.seats[1].userId}
             isBot={lobby.seats[1].kind === 'bot'}
             inFree4Talk={inFree4Talk && playMode === 'friends'}
-            active={turnTimerRunning && currentTurnSlot === 1}
-            secondsLeft={turnSecondsLeft}
-            totalSeconds={TURN_TIMER_SEC}
-            sizePx={22}
+            sizeClass="w-[22px] h-[22px]"
           />
         </div>
       </div>
@@ -2418,25 +2307,6 @@ export default function App() {
             </div>
           )}
         </div>
-
-        {/* Sleek turn timer progress bar integrated into the header bottom border */}
-        {effectiveScreen === 'PLAYING' && turnTimerRunning && activeWinner === null && (
-          <div
-            className="pointer-events-none absolute left-0 right-0 bottom-[-1px] h-[3px] bg-[#2a1a12]/90 overflow-hidden"
-            aria-hidden="true"
-          >
-            <div
-              className={`h-full transition-[width,background-color] duration-1000 linear ${
-                turnSecondsLeft <= 7
-                  ? 'bg-[#ef4444] shadow-[0_0_8px_rgba(239,68,68,0.85)]'
-                  : turnSecondsLeft <= 12
-                  ? 'bg-[#f59e0b] shadow-[0_0_6px_rgba(245,158,11,0.65)]'
-                  : 'bg-[#d99b38] shadow-[0_0_6px_rgba(217,155,56,0.5)]'
-              }`}
-              style={{ width: `${(turnSecondsLeft / TURN_TIMER_SEC) * 100}%` }}
-            />
-          </div>
-        )}
       </header>
 
       {/* Floating event banner (pure translate animation, ZERO scale overshoot!) */}
@@ -2635,6 +2505,7 @@ export default function App() {
                 state={guti16State}
                 canInteract={canInteractBoard}
                 mySlot={mySlot}
+                inFree4Talk={inFree4Talk && playMode === 'friends'}
                 boardThemeId="classic"
                 pieceThemeId="classic"
                 hintMove={hintMove}
@@ -2680,16 +2551,18 @@ export default function App() {
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={handleShowHint}
-                disabled={!canInteractBoard}
-                className="font-f4t h-7 px-2.5 rounded-full bg-[#261812] border border-[#6e4c34]/75 text-[#e8d5bd] hover:border-[#38bdf8] hover:text-[#7dd3fc] disabled:opacity-35 disabled:cursor-not-allowed text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition"
-                title="Show best move hint"
-              >
-                <Lightbulb className="w-3 h-3 text-[#38bdf8]" />
-                <span>Hint</span>
-              </button>
+              {(mySlot !== null || playMode !== 'friends') && (
+                <button
+                  type="button"
+                  onClick={handleShowHint}
+                  disabled={!canInteractBoard}
+                  className="font-f4t h-7 px-2.5 rounded-full bg-[#261812] border border-[#6e4c34]/75 text-[#e8d5bd] hover:border-[#38bdf8] hover:text-[#7dd3fc] disabled:opacity-35 disabled:cursor-not-allowed text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition"
+                  title="Show best move hint"
+                >
+                  <Lightbulb className="w-3 h-3 text-[#38bdf8]" />
+                  <span>Hint</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -2704,26 +2577,6 @@ export default function App() {
                 <Smile className="w-3 h-3 text-[#facc15]" />
                 <span>React</span>
               </button>
-
-              {isHost && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleUpdateSettings({
-                      turnTimerEnabled: !lobby.settings.turnTimerEnabled,
-                    })
-                  }
-                  className={`font-f4t h-7 px-2.5 rounded-full border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition ${
-                    lobby.settings.turnTimerEnabled
-                      ? 'bg-[#3b2518] border-[#d99b38] text-[#fde68a]'
-                      : 'bg-[#261812] border-[#6e4c34]/75 text-[#e8d5bd] hover:border-[#d99b38]'
-                  }`}
-                  title="Toggle 30s turn timer ring"
-                >
-                  <Clock className="w-3 h-3 text-[#d99b38]" />
-                  <span>{lobby.settings.turnTimerEnabled ? 'Timer On' : 'Timer'}</span>
-                </button>
-              )}
 
               {(mySlot !== null || playMode === 'local') && (
                 <button
@@ -2821,6 +2674,7 @@ export default function App() {
         ) && (
           <DevTestDock
             isPlayingGuti16={effectiveScreen === 'PLAYING' && activeGameId === 'guti16'}
+            lobbyPreview={lobbyPreview}
             onStartChainJumpDemo={handleStartChainJumpDemo}
             onTriggerCombo={(count) => {
               if (effectiveScreen !== 'PLAYING') {
@@ -2834,9 +2688,8 @@ export default function App() {
               }
               const emoji =
                 QUICK_REACTIONS[Math.floor(Math.random() * QUICK_REACTIONS.length)];
-              spawnReaction(emoji, 1, 'Opponent');
+              spawnReaction(emoji, null, 'Rafi');
             }}
-            onPreviewTimerLow={handleTestPreviewTimer}
             onTriggerHint={() => {
               if (effectiveScreen !== 'PLAYING') {
                 handleStartChainJumpDemo();
@@ -2860,9 +2713,76 @@ export default function App() {
             }}
             onRecordSampleWin={handleTestRecordSampleWin}
             onOpenStats={() => setStatsOpen(true)}
+            onOpenRules={() => setRulesOpenFor('guti16')}
             onPreviewResult={handleTestPreviewResult}
+            onPreviewLobby={(mode) => setLobbyPreview(mode)}
+            onGoHome={() => {
+              setLobbyPreview(null);
+              handleCloseRoom();
+            }}
           />
         )}
+
+      {/* Temporary Screen / Lobby Preview Overlay (AI Studio Test Lab only) */}
+      {lobbyPreview !== null && (
+        <div
+          className="fixed inset-0 z-30 flex flex-col pt-12"
+          style={{ background: activeTemplate.rootBg }}
+        >
+          <LobbyPanel
+            lobby={{
+              ...lobby,
+              gameId: 'guti16',
+              ownerId: 'demo-host',
+              seats:
+                lobbyPreview === 'host-bot'
+                  ? [
+                      { slot: 0, kind: 'human', userId: 'demo-host' },
+                      {
+                        slot: 1,
+                        kind: 'bot',
+                        botDifficulty: previewSettings.botDifficulty,
+                      },
+                    ]
+                  : lobbyPreview === 'host-full' || lobbyPreview === 'spectator-full'
+                  ? [
+                      { slot: 0, kind: 'human', userId: 'demo-host' },
+                      { slot: 1, kind: 'human', userId: 'demo-guest' },
+                    ]
+                  : [
+                      { slot: 0, kind: 'human', userId: 'demo-host' },
+                      { slot: 1, kind: 'empty' },
+                    ],
+              spectatorIds:
+                lobbyPreview === 'host-full'
+                  ? ['demo-viewer-1', 'demo-viewer-2']
+                  : lobbyPreview === 'spectator-open' || lobbyPreview === 'spectator-full'
+                  ? ['demo-spectator']
+                  : [],
+              settings: previewSettings,
+            }}
+            inFree4Talk={false}
+            meId={lobbyPreview.startsWith('host-') ? 'demo-host' : 'demo-spectator'}
+            isOwner={lobbyPreview.startsWith('host-')}
+            template={activeTemplate}
+            onSelectGame={() => {}}
+            onUpdateSettings={(patch) =>
+              setPreviewSettings((prev) => ({ ...prev, ...patch }))
+            }
+            onSit={() => setLobbyPreview(null)}
+            onStand={() => {}}
+            onAddBot={() => setLobbyPreview('host-bot')}
+            onRemoveBot={() => setLobbyPreview('host-waiting')}
+            onKick={() => {}}
+            onStart={() => {
+              setLobbyPreview(null);
+              handleStartChainJumpDemo();
+            }}
+            onCloseRoom={() => setLobbyPreview(null)}
+            onLeaveRoom={() => setLobbyPreview(null)}
+          />
+        </div>
+      )}
     </div>
   );
 }

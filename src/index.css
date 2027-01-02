@@ -407,28 +407,6 @@ input[type='range'].carrom-slider::-moz-range-thumb {
   animation: comboPop 1350ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-@keyframes boardShake {
-  0%, 100% {
-    transform: translate3d(0, 0, 0);
-  }
-  18% {
-    transform: translate3d(-4px, 1px, 0);
-  }
-  36% {
-    transform: translate3d(4px, -1px, 0);
-  }
-  54% {
-    transform: translate3d(-3px, 1px, 0);
-  }
-  72% {
-    transform: translate3d(2px, 0, 0);
-  }
-}
-
-.board-shake {
-  animation: boardShake 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
-}
-
 @keyframes reactionFloat {
   0% {
     opacity: 0;
@@ -453,19 +431,6 @@ input[type='range'].carrom-slider::-moz-range-thumb {
 
 .reaction-float {
   animation: reactionFloat 1950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-@keyframes timerUrgentPulse {
-  0%, 100% {
-    transform: scale(1);
-  }
-  50% {
-    transform: scale(1.09);
-  }
-}
-
-.timer-urgent-pulse {
-  animation: timerUrgentPulse 720ms ease-in-out infinite;
 }
 
 @keyframes hintDashFlow {
@@ -536,9 +501,7 @@ input[type='range'].carrom-slider::-moz-range-thumb {
   .capture-ready-ring,
   .target-dot-pulse,
   .combo-pop,
-  .board-shake,
   .reaction-float,
-  .timer-urgent-pulse,
   .hint-arrow-flow,
   .hint-ring-pulse {
     animation: none !important;

@@ -134,7 +134,7 @@ for (let from = 0; from < 37; from++) {
 
 export const GUTI16_JUMPS: ReadonlyArray<ReadonlyArray<Guti16Jump>> = JUMPS_BY_FROM;
 
-export function createGuti16State(forcedCapture = false): Guti16State {
+export function createGuti16State(): Guti16State {
   const board: Guti16Cell[] = Array(37).fill(null);
   for (const n of GUTI16_NODES) {
     if (n.r <= 3) board[n.idx] = 1; // Top 16 beads (Crimson)
@@ -146,7 +146,6 @@ export function createGuti16State(forcedCapture = false): Guti16State {
     turn: 0,
     counts: [16, 16],
     captured: [0, 0],
-    forcedCapture,
     chainPiece: null,
     moveCount: 0,
     quietMoves: 0,
@@ -195,9 +194,6 @@ export function getValidTargetsForGuti16Piece(
 
   const jumps = getGuti16CapturesForPiece(state.board, from, state.turn);
   if (state.chainPiece !== null) {
-    return { steps: [], jumps };
-  }
-  if (state.forcedCapture && playerHasAnyCapture(state, state.turn)) {
     return { steps: [], jumps };
   }
   return {
@@ -367,7 +363,6 @@ function getAllLegalMoves(state: Guti16State, player: PlayerSlot): Guti16Move[] 
     }
   }
 
-  if (state.forcedCapture && jumps.length > 0) return jumps;
   return [...jumps, ...steps];
 }
 

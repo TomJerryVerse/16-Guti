@@ -17,9 +17,7 @@ export interface SeatInfo {
 
 export interface RoomSettings {
   guti3Variant: 'slide' | 'place_and_slide';
-  guti16ForcedCapture: boolean;
   carromFlipView: boolean;
-  turnTimerEnabled: boolean;
   botDifficulty: BotDifficulty;
 }
 
@@ -59,7 +57,6 @@ export interface Guti16State {
   turn: PlayerSlot;
   counts: [number, number];
   captured: [number, number];
-  forcedCapture: boolean;
   chainPiece: number | null; // piece index that must/may continue jumping
   moveCount: number;
   quietMoves: number; // moves without capture for draw safeguard
@@ -132,6 +129,7 @@ export interface ReactionBubble {
   xPercent: number;
   /** Subtle horizontal sway in px. */
   driftX: number;
+  userId?: string | null;
   label?: string;
 }
 
@@ -181,7 +179,7 @@ export type F4TMessagePayload =
   | { type: 'DRAW_OFFERED'; fromSlot: PlayerSlot }
   | { type: 'REQ_DRAW_RESPONSE'; accept: boolean }
   | { type: 'DRAW_DECLINED'; bySlot: PlayerSlot }
-  | { type: 'REACTION'; emoji: string; fromSlot: PlayerSlot | null }
+  | { type: 'REACTION'; emoji: string; fromSlot: PlayerSlot | null; fromUserId?: string | null }
   | { type: 'LOBBY_SYNC'; lobby: LobbyState }
   | { type: 'STATE_SYNC'; gameId: GameId; state: Guti3State | Guti16State | CarromState; seq: number }
   | { type: 'CARROM_STRIKER_PREVIEW'; xNorm: number; turn: PlayerSlot }
